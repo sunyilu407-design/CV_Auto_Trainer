@@ -39,6 +39,23 @@ worker/runs/
 *.engine
 *.tflite
 *.mlmodel
+*.pth
+*.ckpt
+*.safetensors
+*.h5
+*.pb
 tmp/
 logs/
 .omx/
+.omc/
+
+# SQLite sidecar files
+*.db-shm
+*.db-wal
+.cli_pids
+
+frontend/test-results/
+frontend/playwright-report/
+
+# Pre-downloaded local models (copy manually for offline deployment; ~30G, never commit)
+models/

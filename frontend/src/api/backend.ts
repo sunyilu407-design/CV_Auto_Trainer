@@ -133,17 +133,86 @@ export interface Task {
   id: string
   name: string
   status: string
+  current_stage?: string
+  completed_stages?: string[]
+  raw_image_count?: number
+  labeled_image_count?: number
+  best_map50?: number | null
+  training_state?: string | null
+  created_on_device?: string | null
+  has_retained_model?: boolean
+  retained_version_count?: number
+  scenario_summary?: string | null
   created_at: string
   updated_at: string
+}
+
+export interface TaskCheckpoint {
+  task: Task
+  current_stage: string
+  completed_stages: string[]
+  workflow_state: Record<string, unknown>
+  vlm_result: unknown
+  algorithm_plan: Record<string, unknown> | null
+  augment_config: Record<string, unknown> | null
+  train_config: Record<string, unknown> | null
+  split_stats: { train: number; val: number; test: number }
+  quality_report: Record<string, unknown> | null
+  training_state: string | null
+  training_progress: Record<string, unknown> | null
+  artifacts: Record<string, string>
+  best_map50: number | null
+  created_on_device: string | null
+  negotiation: {
+    conversation_id: string
+    messages: Array<{ role: 'user' | 'assistant'; content: string; timestamp?: number; metadata?: Record<string, unknown> }>
+    current_config: Record<string, unknown> | null
+    confirmed: boolean
+  } | null
+  disk_state: {
+    exists: boolean
+    image_count: number
+    video_frame_count: number
+    seed_label_count: number
+    label_count: number
+    labeled_image_count: number
+    aug_image_count: number
+    has_dataset: boolean
+    has_best_pt: boolean
+    labeling_image_dir: string | null
+  }
 }
 
 export const taskApi = {
   list: () => request<Task[]>('/tasks'),
   get: (id: string) => request<Task>(`/tasks/${id}`),
-  create: (name: string) =>
-    request<Task>('/tasks', { method: 'POST', body: JSON.stringify({ name }) }),
+  create: (name: string, createdOnDevice?: string) =>
+    request<Task>('/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ name, ...(createdOnDevice ? { created_on_device: createdOnDevice } : {}) }),
+    }),
   delete: (id: string) =>
     request<void>(`/tasks/${id}`, { method: 'DELETE' }),
+  getCheckpoint: (id: string) => request<TaskCheckpoint>(`/tasks/${id}/checkpoint`),
+  saveCheckpoint: (id: string, payload: Record<string, unknown>) =>
+    request<Task>(`/tasks/${id}/checkpoint`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  exportBundle: (id: string, includeWeights: boolean = false) =>
+    downloadBlob(`/tasks/${id}/export-bundle?include_weights=${includeWeights ? 'true' : 'false'}`, {
+      timeout: 300000,
+    }),
+  importBundle: (file: File, nameOverride?: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    const qs = nameOverride ? `?name_override=${encodeURIComponent(nameOverride)}` : ''
+    return request<{ task: Task; summary: Record<string, unknown> }>(`/tasks/import-bundle${qs}`, {
+      method: 'POST',
+      body: form,
+      timeout: 300000,
+    })
+  },
   clone: (id: string, options?: {
     new_name?: string
     include_plan?: boolean
@@ -159,16 +228,197 @@ export const taskApi = {
 
 export interface AlgorithmPlanTarget {
   class_name: string
+  display_name_zh?: string
   prompt: string
   role: string
   requires_training: boolean
+  purpose?: string
 }
 
 export interface AlgorithmPlanRegion {
   region_id: string
   name: string
-  source: string
-  required: boolean
+  label?: string
+  purpose_zh?: string
+  source?: string
+  required?: boolean
+  shape?: 'rectangle' | 'polygon'
+  bbox_xywhn?: [number, number, number, number]
+  points?: Array<[number, number]>
+}
+
+export interface AlgorithmPlanLine {
+  line_id: string
+  name: string
+  points: [[number, number], [number, number]]
+}
+
+export interface AlgorithmPlanRule {
+  rule_id: string
+  rule_type: string
+  event_code: string
+  name?: string
+  description_zh?: string
+  target_class?: string | null
+  required_class?: string | null
+  secondary_class?: string | null
+  region_id?: string | null
+  companion_region_id?: string | null
+  from_region_id?: string | null
+  to_region_id?: string | null
+  line_id?: string | null
+  direction?: 'in' | 'out' | 'both'
+  operator?: '>=' | '>' | '<=' | '<' | '=='
+  threshold?: number
+  spatial_relation?: 'overlap' | 'inside' | 'above' | 'near' | 'flanking_both_sides'
+  trigger_when?: 'absent' | 'present'
+  min_count?: number
+  max_distance_norm?: number
+  min_iou?: number
+  require_stationary?: boolean
+  stationary_seconds?: number
+  max_displacement?: number
+  duration_seconds?: number
+  duration_ms?: number
+  match_mode?: 'regex' | 'whitelist' | 'blacklist' | 'equals' | 'contains'
+  pattern?: string
+  values?: string[]
+  alert_on_mismatch?: boolean
+  code?: string
+  min_consecutive_frames?: number
+  cooldown_seconds?: number
+  active_hours?: [string, string] | null
+}
+
+export interface ImplementationStepZh {
+  step: string
+  title: string
+  detail: string
+}
+
+export interface RuleOperatorInfo {
+  rule_type: string
+  label_zh: string
+  category: string
+  description_zh: string
+  params: string[]
+  defaults: Record<string, unknown>
+}
+
+export interface RuleOperatorCatalog {
+  operators: RuleOperatorInfo[]
+  spatial_relations: Record<string, string>
+  comparison_operators: Record<string, string>
+  ocr_match_modes: Record<string, string>
+  directions: Record<string, string>
+  global_modifiers: Record<string, { label_zh: string; default: unknown }>
+}
+
+export interface PresetItem<T = string> {
+  value: T
+  label_zh: string
+  reason_zh: string
+}
+
+export interface ModbusMappingItem {
+  event_code: string
+  function: 'coil' | 'register'
+  address: number
+  trigger_value: number
+  recover_value: number
+  unit_id?: number
+}
+
+export interface SignalConfig {
+  emit_recovery: boolean
+  heartbeat_interval_seconds: number
+  camera_id: string
+  webhook: {
+    enabled: boolean
+    url: string
+    secret: string
+    timeout_seconds: number
+    retry_count: number
+    include_snapshot: boolean
+    headers?: Record<string, string>
+  }
+  mqtt: {
+    enabled: boolean
+    host: string
+    port: number
+    topic_prefix: string
+    username: string
+    password: string
+    qos: number
+  }
+  modbus_tcp: {
+    enabled: boolean
+    host: string
+    port: number
+    unit_id: number
+    timeout_seconds: number
+    mappings: ModbusMappingItem[]
+  }
+  hard_samples: {
+    enabled: boolean
+    output_dir: string
+    min_conf: number
+    max_conf: number
+    save_on_alert: boolean
+    cooldown_seconds: number
+    max_saved: number
+  }
+}
+
+export interface SignalTestResult {
+  envelope: Record<string, unknown>
+  results: Array<{
+    channel: string
+    ok?: boolean
+    status_code?: number
+    latency_ms?: number
+    topic?: string
+    error?: string
+    writes?: Array<Record<string, unknown>>
+  }>
+}
+
+export interface SystemPresetRecommendation {
+  preset_tier_label: string
+  summary_zh: string
+  estimated_time_zh: string
+  warnings: string[]
+  context: {
+    device_profile_id: string
+    host_tier: string
+    vram_gb: number
+    cuda_mismatch: boolean
+    needs_segmentation: boolean
+    is_small_or_fine_object: boolean
+    is_niche_industrial: boolean
+    image_count: number
+    scenario_type?: string | null
+  }
+  recommendations: {
+    labeling_route: PresetItem<'skip_pre_annotated' | 'auto_labeling' | 'manual_seed_snowball'>
+    detection_engine: PresetItem<'yolo_world' | 'grounding_dino' | 'locate_anything'>
+    sam2_seg_enabled: PresetItem<boolean>
+    vqa_quality_check: {
+      enabled: boolean
+      engine: 'auto' | 'moondream' | 'eagle_vqa'
+      label_zh: string
+      reason_zh: string
+    }
+    augment_strength: PresetItem<'light' | 'medium' | 'heavy'>
+    base_model: PresetItem<string>
+    train_params: {
+      train_mode: 'local' | 'cloud'
+      imgsz: number
+      batch: number
+      epochs: number
+      export_formats: ('onnx' | 'engine' | 'coreml' | 'openvino')[]
+    }
+  }
 }
 
 export interface AlgorithmPlanTemporalConstraint {
@@ -233,13 +483,17 @@ export interface AlgorithmPlanDraft {
   difficulty_level?: string
   negotiation_summary: NegotiationSummary
   capabilities: CapabilityDraft[]
+  implementation_steps_zh?: ImplementationStepZh[]
   runtime_modes: string[]
   targets: AlgorithmPlanTarget[]
   regions: AlgorithmPlanRegion[]
+  lines?: AlgorithmPlanLine[]
+  rules?: AlgorithmPlanRule[]
   temporal_constraints: AlgorithmPlanTemporalConstraint[]
   events: AlgorithmPlanEvent[]
   model_pipeline?: ModelPipelineStep[]
   training_strategy?: TrainingStrategy
+  signal_config?: SignalConfig
   revision_history?: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>
   revision_snapshots?: Array<{ version: number; summary_zh: string; timestamp: number; plan: Record<string, unknown> }>
   training_requirements: {
@@ -323,10 +577,12 @@ export interface AlgorithmPlanRecord {
   algorithm_plan: AlgorithmPlanDraft
   pipeline_config?: {
     version: string
+    rule_engine_version?: string
     metadata: {
       summary: string
       scenario_type: string
       confidence?: number | null
+      implementation_steps_zh?: ImplementationStepZh[]
     }
     inputs: {
       runtime_modes: string[]
@@ -342,20 +598,15 @@ export interface AlgorithmPlanRecord {
       source_detector_id: string
     }>
     regions: AlgorithmPlanRegion[]
+    lines?: AlgorithmPlanLine[]
     temporal_windows: AlgorithmPlanTemporalConstraint[]
-    rules: Array<{
-      rule_id: string
-      rule_type: string
-      event_code: string
-      target_class: string
-      region_id: string
-      duration_seconds: number
-    }>
+    rules: AlgorithmPlanRule[]
     outputs: Array<{
       output_id: string
       type: string
       event_codes: string[]
     }>
+    signal_config?: SignalConfig
     packaging: {
       format: string
       entrypoint: string
@@ -457,6 +708,7 @@ export interface NegotiateChatResponse {
     algorithm_hints: Record<string, unknown>
   } | null
   should_preview: boolean
+  suggested_options?: string[]
   convergence: {
     converged: boolean
     missing: string[]
@@ -792,11 +1044,9 @@ export const algorithmApi = {
   confirmPlan: (
     taskId: string,
     payload?: {
-      region_overrides?: Array<{
-        region_id: string
-        name: string
-        bbox_xywhn: [number, number, number, number]
-      }>
+      region_overrides?: AlgorithmPlanRegion[]
+      line_overrides?: AlgorithmPlanLine[]
+      rule_overrides?: AlgorithmPlanRule[]
       runtime_capability?: RuntimeCapability
     }
   ) =>
@@ -804,29 +1054,72 @@ export const algorithmApi = {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
     }),
+  getRuleOperators: () =>
+    request<RuleOperatorCatalog>('/algorithm/rule-operators'),
+  recommendPreset: (payload: {
+    user_description: string
+    device_profile_id: string
+    gpu_info?: Record<string, unknown> | null
+    image_count?: number
+    has_pre_annotations?: boolean
+    target_count?: number
+    scenario_type?: string | null
+  }) =>
+    request<SystemPresetRecommendation>('/algorithm/recommend-preset', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePlanRules: (
+    taskId: string,
+    payload: {
+      rules?: AlgorithmPlanRule[]
+      regions?: AlgorithmPlanRegion[]
+      lines?: AlgorithmPlanLine[]
+      runtime_capability?: RuntimeCapability
+    }
+  ) =>
+    request<AlgorithmPlanRecord>(`/algorithm/plan/${taskId}/rules`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   exportPackage: (taskId: string) =>
     request<{
       bundle_dir: string
       pipeline_path: string
       manifest_path: string
       readme_path: string
+      integration_doc_path?: string
       entrypoint_path: string
+      video_entrypoint_path?: string
+      serve_runtime_path?: string
     }>(`/algorithm/package/${taskId}`, {
       method: 'POST',
+    }),
+  downloadPackageZip: (taskId: string) =>
+    downloadBlob(`/algorithm/package/${taskId}/download-zip`),
+  updateSignalConfig: (taskId: string, signalConfig: SignalConfig) =>
+    request<AlgorithmPlanRecord>(`/algorithm/plan/${taskId}/signals`, {
+      method: 'PUT',
+      body: JSON.stringify({ signal_config: signalConfig }),
+    }),
+  testSignal: (taskId: string, payload: { signal_config?: SignalConfig; event_code?: string }) =>
+    request<SignalTestResult>(`/algorithm/plan/${taskId}/signals/test`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   preview: (
     taskId: string,
     payload: {
-      region_overrides?: Array<{
-        region_id: string
-        name: string
-        bbox_xywhn: [number, number, number, number]
-      }>
+      region_overrides?: AlgorithmPlanRegion[]
+      line_overrides?: AlgorithmPlanLine[]
+      rule_overrides?: AlgorithmPlanRule[]
       sample_boxes: Array<{
         bbox_xywhn: [number, number, number, number]
         class_name: string
         conf?: number
+        ocr_text?: string
       }>
+      observation_frames?: Array<Record<string, unknown>>
     }
   ) =>
     request<{
@@ -840,10 +1133,12 @@ export const algorithmApi = {
       events: Array<{
         event_code: string
         rule_id: string
-        track_id: string
-        class_name: string
-        region_id: string
-        duration_seconds: number
+        rule_type?: string
+        track_id?: string | null
+        class_name?: string | null
+        region_id?: string | null
+        duration_seconds?: number
+        payload?: Record<string, unknown>
       }>
     }>(`/algorithm/preview/${taskId}`, {
       method: 'POST',
@@ -1105,7 +1400,135 @@ export interface AutoDLRecoveryStep {
 }
 
 // Files APIs
+
+/** 文件超过该大小时自动改用分块上传（字节） */
+export const CHUNKED_UPLOAD_THRESHOLD = 32 * 1024 * 1024
+const CHUNK_SIZE = 8 * 1024 * 1024
+const CHUNK_RETRIES = 3
+
+export interface AnnotationImportSummary {
+  imported: boolean
+  coco_files: string[]
+  voc_file_count: number
+  labeled_images: number
+  boxes: number
+  class_names: string[]
+  skipped_existing: number
+  errors: string[]
+}
+
+function chunkedResumeKey(taskId: string, subdir: string, file: File): string {
+  return `chunked-upload:${taskId}:${subdir}:${file.name}:${file.size}:${file.lastModified}`
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
 export const filesApi = {
+  /**
+   * 分块上传：每块独立重试，刷新页面或断网后再次调用会从服务端已收到的块继续（断点续传）。
+   */
+  uploadChunked: async (
+    taskId: string,
+    file: File,
+    subdir: string = '',
+    onProgress?: (pct: number) => void,
+  ): Promise<{ path: string }> => {
+    const key = chunkedResumeKey(taskId, subdir, file)
+    let uploadId = localStorage.getItem(key)
+    let received = new Set<number>()
+    let totalChunks = Math.ceil(file.size / CHUNK_SIZE)
+
+    if (uploadId) {
+      try {
+        const st = await request<{ received: number[]; total_chunks: number }>(`/files/chunked/${uploadId}`)
+        received = new Set(st.received)
+        totalChunks = st.total_chunks
+      } catch {
+        uploadId = null // 会话已失效，重新开始
+        localStorage.removeItem(key)
+      }
+    }
+    if (!uploadId) {
+      const init = await request<{ upload_id: string; total_chunks: number }>('/files/chunked/init', {
+        method: 'POST',
+        body: JSON.stringify({
+          task_id: taskId,
+          filename: file.name,
+          total_size: file.size,
+          chunk_size: CHUNK_SIZE,
+          subdir: subdir || null,
+        }),
+      })
+      uploadId = init.upload_id
+      totalChunks = init.total_chunks
+      localStorage.setItem(key, uploadId)
+    }
+
+    const report = () => onProgress?.(Math.round((received.size / totalChunks) * 100))
+    report()
+    for (let i = 0; i < totalChunks; i++) {
+      if (received.has(i)) continue
+      const blob = file.slice(i * CHUNK_SIZE, Math.min(file.size, (i + 1) * CHUNK_SIZE))
+      let lastErr: unknown
+      for (let attempt = 0; attempt < CHUNK_RETRIES; attempt++) {
+        try {
+          await request(`/files/chunked/${uploadId}/chunk/${i}`, {
+            method: 'PUT',
+            body: blob,
+            headers: { 'Content-Type': 'application/octet-stream' },
+            timeout: 120000,
+          })
+          lastErr = undefined
+          break
+        } catch (e) {
+          lastErr = e
+          await sleep(500 * (attempt + 1))
+        }
+      }
+      if (lastErr) throw lastErr // 保留 localStorage 中的 uploadId，下次可续传
+      received.add(i)
+      report()
+    }
+
+    const result = await request<{ path: string }>(`/files/chunked/${uploadId}/complete`, {
+      method: 'POST',
+      timeout: 300000,
+    })
+    localStorage.removeItem(key)
+    return result
+  },
+  /** 小文件走原接口，大文件自动分块。 */
+  uploadAuto: async (
+    taskId: string,
+    file: File,
+    subdir: string = '',
+    onProgress?: (pct: number) => void,
+  ): Promise<{ path: string }> => {
+    if (file.size > CHUNKED_UPLOAD_THRESHOLD) {
+      return filesApi.uploadChunked(taskId, file, subdir, onProgress)
+    }
+    const formData = new FormData()
+    formData.append('file', file)
+    const result = await filesApi.upload(taskId, formData, subdir || undefined)
+    onProgress?.(100)
+    return result
+  },
+  importAnnotations: (taskId: string, subdir: string = 'images') =>
+    request<AnnotationImportSummary>(
+      `/files/${taskId}/import-annotations?subdir=${encodeURIComponent(subdir)}`,
+      { method: 'POST', timeout: 120000 },
+    ),
+  processVideo: (taskId: string, videoName: string, purpose: string = 'training') =>
+    request<{
+      video_path: string
+      video_info: { fps: number; total_frames: number; width: number; height: number; duration_seconds: number }
+      frame_count?: number
+      frames_dir?: string
+      frames_base64?: string[]
+    }>(
+      `/files/process-video?task_id=${taskId}&video_name=${encodeURIComponent(videoName)}&purpose=${purpose}`,
+      { method: 'POST', timeout: 300000 },
+    ),
   upload: (taskId: string, formData: FormData, subdir?: string) =>
     request<{ path: string }>(`/files/upload?task_id=${taskId}${subdir ? `&subdir=${encodeURIComponent(subdir)}` : ''}`, {
       method: 'POST',
@@ -1184,6 +1607,7 @@ export const filesApi = {
       annotated_images: number
       total_boxes: number
       detected_classes: number[]
+      class_names?: string[]
       message: string
     }>(`/files/${taskId}/check-annotations?subdir=${encodeURIComponent(subdir)}`),
   saveSeedAnnotation: (taskId: string, imageName: string, boxes: Array<{ class_index: number; cx: number; cy: number; w: number; h: number }>) =>
@@ -1212,16 +1636,33 @@ export const filesApi = {
     }>(`/files/${taskId}/dataset-images?page=${page}&size=${size}`),
 }
 
+export interface VideoInferenceEvent {
+  event_code: string
+  rule_id?: string
+  rule_type?: string
+  track_id?: string | null
+  class_name?: string | null
+  region_id?: string | null
+  timestamp_ms?: number
+  sample_frame_idx?: number
+  video_frame_idx?: number
+  payload?: Record<string, unknown>
+}
+
 export interface VideoInferenceFrame {
   frame_idx: number
   timestamp_ms: number
   frame_b64: string
-  detections: Array<{ class: string; conf: number; bbox: number[] }>
+  detections: Array<{ class: string; conf: number; bbox?: number[]; bbox_xyxy?: number[] }>
+  events?: VideoInferenceEvent[]
   source?: 'keyframe' | 'uniform'
 }
 
 export interface VideoInferenceResult {
+  total_frames?: number
   frames: VideoInferenceFrame[]
+  events?: VideoInferenceEvent[]
+  rules_active?: boolean
 }
 
 export const videoInferenceApi = {

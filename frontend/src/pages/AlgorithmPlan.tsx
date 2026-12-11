@@ -1,10 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { algorithmApi, type RuntimeCapability, type TrainingRecommendation } from '../api/backend'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  algorithmApi,
+  type AlgorithmPlanLine,
+  type AlgorithmPlanRegion,
+  type AlgorithmPlanRule,
+  type RuntimeCapability,
+  type TrainingRecommendation,
+} from '../api/backend'
 import { previewYoloWorldDetection, type DetectionPreviewResult } from '../api/worker'
 import { useTaskStore, DEVICE_PROFILES } from '../store/taskStore'
 import { useSettingsStore } from '../store/settingsStore'
 import { buildDetectionClass } from '../utils/detectionPrompts'
 import { validateCategory, type CategoryValidation } from '../utils/categoryValidator'
+import RuleBlueprintEditor from '../components/RuleBlueprintEditor'
+import SmartPresetCard from '../components/SmartPresetCard'
 
 const SCENARIO_LABELS: Record<string, string> = {
   occupancy_monitoring: '占位监测',
@@ -66,6 +75,7 @@ export default function AlgorithmPlan() {
     algorithmPlan,
     setAlgorithmPlan,
     setStage,
+    setLabelingRoute,
     applyRecommendedTrainConfig,
     deviceProfileId,
     datasetImages,
@@ -86,6 +96,30 @@ export default function AlgorithmPlan() {
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [previewResult, setPreviewResult] = useState<DetectionPreviewResult | null>(null)
+  const [localSampleUrl, setLocalSampleUrl] = useState<string | null>(null)
+  const editedDraftRef = useRef<{
+    rules: AlgorithmPlanRule[]
+    regions: AlgorithmPlanRegion[]
+    lines: AlgorithmPlanLine[]
+  } | null>(null)
+
+  useEffect(() => {
+    const firstFile = datasetImages[0]
+    if (!firstFile) {
+      setLocalSampleUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(firstFile)
+    setLocalSampleUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [datasetImages])
+
+  const handleDraftChange = useCallback(
+    (next: { rules: AlgorithmPlanRule[]; regions: AlgorithmPlanRegion[]; lines: AlgorithmPlanLine[] }) => {
+      editedDraftRef.current = next
+    },
+    []
+  )
 
   const deviceProfile = DEVICE_PROFILES[deviceProfileId]
   const effectiveGpuType = deviceProfile.gpuType || settings.defaultGpuType
@@ -242,13 +276,18 @@ export default function AlgorithmPlan() {
     setConfirming(true)
     setError(null)
     try {
+      const edited = editedDraftRef.current
       const confirmed = await algorithmApi.confirmPlan(taskId, {
         runtime_capability: runtimeCapability,
+        region_overrides: edited?.regions,
+        line_overrides: edited?.lines,
+        rule_overrides: edited?.rules,
       })
       setAlgorithmPlan(confirmed)
-      if (confirmed.pipeline_config?.training_recommendation) {
+      if (confirmed.pipeline_config?.training_recommendation && useTaskStore.getState().presetMode !== 'recommended') {
         applyRecommendation(confirmed.pipeline_config.training_recommendation)
       }
+      setLabelingRoute('auto')
       setStage('environment')
     } catch (e) {
       setError(e instanceof Error ? e.message : '确认能力草图失败')
@@ -386,6 +425,16 @@ export default function AlgorithmPlan() {
 
       {draft && negotiation && (
         <>
+          <SmartPresetCard
+            imageCount={datasetImages.length}
+            targetCount={draft.targets?.length || 1}
+            scenarioType={draft.scenario_type}
+            onJumpManualSeed={() => {
+              setLabelingRoute('manual_seed')
+              setStage('manual_annotation')
+            }}
+          />
+
           <div className="card-section" style={{ marginBottom: 24 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: 16 }}>
               <div>
@@ -425,6 +474,32 @@ export default function AlgorithmPlan() {
               </div>
             </div>
           </div>
+
+          {algorithmPlan && (
+            <RuleBlueprintEditor
+              taskId={taskId}
+              planRecord={algorithmPlan}
+              runtimeCapability={runtimeCapability}
+              sampleImageSrc={
+                previewResult?.results?.[0]?.image_base64
+                  ? `data:image/jpeg;base64,${previewResult.results[0].image_base64}`
+                  : localSampleUrl
+              }
+              sampleBoxes={
+                previewResult?.results?.[0]?.detections
+                  ? previewResult.results[0].detections
+                      .filter((d) => Array.isArray((d as any).bbox_xywhn) && (d as any).bbox_xywhn.length >= 4)
+                      .map((d) => ({
+                        bbox_xywhn: (d as any).bbox_xywhn as [number, number, number, number],
+                        class_name: d.class_name,
+                        confidence: d.confidence,
+                      }))
+                  : []
+              }
+              onPlanUpdated={(updated) => setAlgorithmPlan(updated)}
+              onDraftChange={handleDraftChange}
+            />
+          )}
 
           <div className="card-section" style={{ marginBottom: 24, border: '1px solid rgba(10,114,239,0.18)', background: 'rgba(10,114,239,0.03)' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: 16 }}>
@@ -869,7 +944,10 @@ export default function AlgorithmPlan() {
         </button>
         <button
           className="btn btn-secondary"
-          onClick={() => setStage('manual_annotation')}
+          onClick={() => {
+            setLabelingRoute('manual_seed')
+            setStage('manual_annotation')
+          }}
           disabled={!draft || loading || confirming || revising}
           style={{ padding: '10px 20px', borderColor: '#f59e0b', color: '#f59e0b' }}
           title="跳过自动打标，手动标注少量图片后滚雪球训练"

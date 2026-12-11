@@ -17,6 +17,10 @@ class Task(Base):
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     status = Column(String, default="created")
+    current_stage = Column(String, default="upload")
+    completed_stages = Column(JSON)
+    workflow_state = Column(JSON)
+    created_on_device = Column(String)
     owner_user_id = Column(Integer, nullable=True)
 
     # 阶段一
@@ -41,6 +45,8 @@ class Task(Base):
     train_split_count = Column(Integer, default=0)
     val_split_count = Column(Integer, default=0)
     test_split_count = Column(Integer, default=0)
+    split_stats = Column(JSON)
+    quality_report = Column(JSON)
 
     # 训练配置
     train_config = Column(JSON)
@@ -124,6 +130,7 @@ class UserSettings(Base):
     vqa_engine = Column(String, default="auto")  # auto | moondream | eagle_vqa
     locate_anything_enabled = Column(Boolean, default=False)
     eagle_vqa_enabled = Column(Boolean, default=False)
+    sam2_seg_enabled = Column(Boolean, default=False)
 
 
 class NegotiationConversation(Base):

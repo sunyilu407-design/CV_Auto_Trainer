@@ -1,0 +1,54 @@
+# Docker 一键部署（默认：PostgreSQL 16 + 后端 API + 内置前端 Web UI，单端口 8000 访问）
+#
+# 用法 1（推荐，宿主机跑 Worker + 容器跑 PostgreSQL/Backend/Frontend）：
+#   cp .env.example .env    # 修改密码与密钥
+#   docker compose up -d --build
+#   # 宿主机启动 Worker：python cli.py start --worker
+#   # 浏览器访问：http://localhost:8000
+#
+# 用法 2（全容器 NVIDIA GPU 部署，需要 NVIDIA Container Toolkit）：
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cvtrainer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cvtrainer_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-cv_auto_trainer}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cvtrainer} -d ${POSTGRES_DB:-cv_auto_trainer}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      CV_AUTO_TRAINER_DB_URL: postgresql+psycopg2://${POSTGRES_USER:-cvtrainer}:${POSTGRES_PASSWORD:-cvtrainer_change_me}@db:5432/${POSTGRES_DB:-cv_auto_trainer}
+      CV_AUTO_TRAINER_SECRET_KEY: ${CV_AUTO_TRAINER_SECRET_KEY:-change-me-in-production-0123456789}
+      CV_AUTO_TRAINER_ADMIN_USERNAME: ${CV_AUTO_TRAINER_ADMIN_USERNAME:-admin}
+      CV_AUTO_TRAINER_ADMIN_PASSWORD: ${CV_AUTO_TRAINER_ADMIN_PASSWORD:-admin123456}
+      CV_AUTO_TRAINER_WORKER_URL: ${CV_AUTO_TRAINER_WORKER_URL:-http://host.docker.internal:7860}
+      CV_AUTO_TRAINER_UPLOAD_ROOT: /app/backend/uploads
+      CV_AUTO_TRAINER_MODELS_DIR: /app/models
+      CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET: ${CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET:-worker-secret-change-me}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./backend/uploads:/app/backend/uploads
+      - ./models:/app/models
+
+volumes:
+  pgdata:

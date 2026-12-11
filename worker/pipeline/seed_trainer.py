@@ -76,10 +76,10 @@ def prepare_seed_dataset(
         seed=42,
     )
 
-    # Generate data.yaml
+    # Generate data.yaml（使用相对路径 '.'，跨机器/跨系统可直接训练）
     data_yaml_path = dataset_dir / "data.yaml"
     data_config = {
-        "path": str(dataset_dir),
+        "path": ".",
         "train": "images/train",
         "val": "images/val",
         "nc": len(class_names),
@@ -101,37 +101,51 @@ def run_seed_training(
     class_names: list[str],
     progress_callback: Optional[Callable[[dict], None]] = None,
     epochs: int = SEED_EPOCHS,
-    device: int = 0,
+    device: Optional[int | str] = None,
 ) -> dict:
     """
     运行种子模型训练。
     返回: { "seed_model_path": str, "best_map": float, "training_time_seconds": float }
     """
+    import json
+    from pipeline.local_trainer import resolve_train_device
+    from utils.model_store import resolve_ultralytics_weight
+
     data_yaml = Path(dataset_dir) / "data.yaml"
     output_dir = Path(dataset_dir).parent / "seed_training_output"
     os.makedirs(output_dir, exist_ok=True)
 
-    project_dir = str(output_dir)
-
-    cmd = [
-        sys.executable, "-c",
-        f"from ultralytics import YOLO; "
-        f"model = YOLO('{SEED_MODEL}'); "
-        f"model.train(data='{data_yaml}', "
-        f"epochs={epochs}, imgsz={SEED_IMGSZ}, lr0={SEED_LR0}, "
-        f"batch={SEED_BATCH}, patience={SEED_PATIENCE}, "
-        f"project='{project_dir}', name='exp', exist_ok=True, "
-        f"device={device})",
-    ]
+    resolved_device = resolve_train_device({"device": device})
+    script = (
+        "import json, sys\n"
+        "from ultralytics import YOLO\n"
+        "p = json.loads(sys.argv[1])\n"
+        "YOLO(p['model']).train(data=p['data'], epochs=p['epochs'], imgsz=p['imgsz'], lr0=p['lr0'],\n"
+        "    batch=p['batch'], patience=p['patience'], project=p['project'], name='exp', exist_ok=True, device=p['device'])\n"
+    )
+    params = {
+        "model": resolve_ultralytics_weight(SEED_MODEL),
+        "data": str(data_yaml),
+        "epochs": int(epochs),
+        "imgsz": SEED_IMGSZ,
+        "lr0": SEED_LR0,
+        "batch": SEED_BATCH,
+        "patience": SEED_PATIENCE,
+        "project": str(output_dir),
+        "device": resolved_device,
+    }
+    cmd = [sys.executable, "-c", script, json.dumps(params)]
 
     start_time = time.time()
-
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        shell=False,
-    )
+    log_path = output_dir / "seed_train.log"
+    with open(log_path, "wb") as log_file:
+        process = subprocess.Popen(
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            shell=False,
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+        )
 
     # Poll training progress in background
     exp_dir = output_dir / "exp"
@@ -179,8 +193,8 @@ def run_seed_training(
     training_time = time.time() - start_time
 
     if returncode != 0:
-        stderr = process.stderr.read().decode() if process.stderr else ""
-        raise RuntimeError(f"Seed training failed (code {returncode}): {stderr[:500]}")
+        tail = log_path.read_text(encoding="utf-8", errors="replace")[-1000:] if log_path.exists() else ""
+        raise RuntimeError(f"Seed training failed (code {returncode}): {tail}")
 
     # Locate best.pt
     best_pt = exp_dir / "weights" / "best.pt"

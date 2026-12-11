@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useTaskStore } from '../store/taskStore'
-import { videoInferenceApi, type VideoInferenceFrame } from '../api/backend'
+import { videoInferenceApi, type VideoInferenceEvent, type VideoInferenceFrame } from '../api/backend'
 
 export default function VideoInferenceDemo() {
   const { taskId, artifacts, setStage } = useTaskStore()
@@ -9,6 +9,8 @@ export default function VideoInferenceDemo() {
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState(0)
   const [frames, setFrames] = useState<VideoInferenceFrame[]>([])
+  const [ruleEvents, setRuleEvents] = useState<VideoInferenceEvent[]>([])
+  const [rulesActive, setRulesActive] = useState(false)
   const [currentIdx, setCurrentIdx] = useState(0)
   const [error, setError] = useState<string | null>(null)
 
@@ -16,6 +18,8 @@ export default function VideoInferenceDemo() {
     if (!files || files.length === 0) return
     setVideoFile(files[0])
     setFrames([])
+    setRuleEvents([])
+    setRulesActive(false)
     setCurrentIdx(0)
     setError(null)
   }
@@ -25,9 +29,12 @@ export default function VideoInferenceDemo() {
     setRunning(true)
     setError(null)
     setFrames([])
+    setRuleEvents([])
     try {
       const result = await videoInferenceApi.run(taskId, videoFile, (pct) => setProgress(pct))
-      setFrames(result.frames)
+      setFrames(result.frames || [])
+      setRuleEvents(result.events || [])
+      setRulesActive(Boolean(result.rules_active))
       setCurrentIdx(0)
     } catch (e) {
       setError(e instanceof Error ? e.message : '视频推理失败')
@@ -196,6 +203,69 @@ export default function VideoInferenceDemo() {
                   <div style={{ fontSize: 12, color: 'var(--ship-red)', fontStyle: 'italic' }}>未检出目标</div>
                 )}
               </div>
+
+              {currentFrame.events && currentFrame.events.length > 0 && (
+                <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 8, background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.28)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#b91c1c', marginBottom: 6 }}>
+                    🚨 本帧命中业务规则告警（{currentFrame.events.length} 条）
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {currentFrame.events.map((ev, idx) => (
+                      <div key={idx} style={{ fontSize: 12, color: '#7f1d1d' }}>
+                        <strong style={{ fontFamily: 'var(--font-mono)' }}>{ev.event_code}</strong>
+                        {ev.class_name && <span> · 目标: {ev.class_name}</span>}
+                        {ev.region_id && <span> · 区域: {ev.region_id}</span>}
+                        {ev.payload && Object.keys(ev.payload).length > 0 && (
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, marginLeft: 6, opacity: 0.85 }}>
+                            {JSON.stringify(ev.payload)}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 规则引擎联动告警时间轴 */}
+          {rulesActive && (
+            <div style={{ marginTop: 16, padding: 14, borderRadius: 10, background: 'var(--gray-50)', border: '1px solid var(--gray-200)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--gray-900)' }}>
+                  规则引擎联动告警时间轴（共命中 {ruleEvents.length} 次）
+                </div>
+                <span className="badge badge-blue">已叠加 ROI / 拌线 / R1 规则引擎</span>
+              </div>
+              {ruleEvents.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {ruleEvents.map((ev, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => {
+                        if (typeof ev.sample_frame_idx === 'number') setCurrentIdx(ev.sample_frame_idx)
+                      }}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 6,
+                        border: ev.sample_frame_idx === currentIdx ? '1.5px solid #dc2626' : '1px solid rgba(239,68,68,0.35)',
+                        background: ev.sample_frame_idx === currentIdx ? 'rgba(239,68,68,0.12)' : '#fff',
+                        color: '#991b1b',
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                      title="点击跳转到告警发生的视频帧"
+                    >
+                      <strong>{ev.event_code}</strong> · {((ev.timestamp_ms ?? 0) / 1000).toFixed(1)}s
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                  本段测试视频已实时运行 R1 规则引擎，全程未触发违规告警事件。
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1,7 +1,8 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import { useTaskStore, DEVICE_PROFILES, type DeviceProfileId } from '../store/taskStore'
-import { filesApi, taskApi, vlmApi, trainingApi } from '../api/backend'
+import { filesApi, taskApi, vlmApi, trainingApi, CHUNKED_UPLOAD_THRESHOLD } from '../api/backend'
 import AnnotationCanvas from '../components/AnnotationCanvas'
+import SmartPresetCard from '../components/SmartPresetCard'
 
 export default function Upload() {
   const {
@@ -33,6 +34,7 @@ export default function Upload() {
   const [videoFile, setVideoFile] = useState<File | null>(null)
   const [videoInfo, setVideoInfo] = useState<{ fps: number; duration_seconds: number; width: number; height: number; frame_count?: number } | null>(null)
   const [videoUploading, setVideoUploading] = useState(false)
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null)
   const [annotationFiles, setAnnotationFiles] = useState<File[]>([])
   const sampleFileInputRef = useRef<HTMLInputElement>(null)
   const datasetFileInputRef = useRef<HTMLInputElement>(null)
@@ -49,6 +51,7 @@ export default function Upload() {
     recommended_config: { epochs: number; lr0: number; patience: number; imgsz: number }
   } | null>(null)
   const incrFileInputRef = useRef<HTMLInputElement>(null)
+  const incrFolderInputRef = useRef<HTMLInputElement>(null)
 
   const handleIncrFilesSelected = useCallback((files: FileList | null) => {
     if (!files) return
@@ -123,6 +126,15 @@ export default function Upload() {
   // ── Standard upload ────────────────────────────────────────────────
 
   const activeBoxes = sampleImageBoxes.find((item) => item.imageIndex === activeImageIndex)?.boxes ?? []
+  const [sampleImageUrls, setSampleImageUrls] = useState<string[]>([])
+
+  useEffect(() => {
+    const urls = sampleImages.map((f) => URL.createObjectURL(f))
+    setSampleImageUrls(urls)
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u))
+    }
+  }, [sampleImages])
 
   const handleSampleFilesSelected = useCallback((files: FileList | null) => {
     if (!files) return
@@ -134,12 +146,14 @@ export default function Upload() {
     if (!files) return
     const allFiles = Array.from(files)
     const imageExts = new Set(['jpg', 'jpeg', 'png'])
+    // 标注文件：YOLO .txt、COCO .json、Pascal VOC .xml
+    const annotationExts = new Set(['txt', 'json', 'xml'])
     const txtFiles: File[] = []
     const imageFiles: File[] = []
 
     for (const file of allFiles) {
       const ext = file.name.split('.').pop()?.toLowerCase()
-      if (ext === 'txt') {
+      if (ext && annotationExts.has(ext)) {
         txtFiles.push(file)
       } else if (ext && imageExts.has(ext)) {
         imageFiles.push(file)
@@ -170,9 +184,19 @@ export default function Upload() {
     if (!videoFile) return
     setVideoUploading(true)
     try {
-      const formData = new FormData()
-      formData.append('video', videoFile)
-      const result = await filesApi.uploadVideo(currentTaskId, formData, 'training')
+      let result
+      if (videoFile.size > CHUNKED_UPLOAD_THRESHOLD) {
+        // 大视频：分块上传（支持断点续传），再让后端对已落盘的视频拆帧
+        await filesApi.uploadChunked(currentTaskId, videoFile, 'videos', (pct) =>
+          setUploadStatus(`正在上传视频 ${videoFile.name}：${pct}%`),
+        )
+        setUploadStatus('正在拆帧...')
+        result = await filesApi.processVideo(currentTaskId, videoFile.name, 'training')
+      } else {
+        const formData = new FormData()
+        formData.append('video', videoFile)
+        result = await filesApi.uploadVideo(currentTaskId, formData, 'training')
+      }
       setVideoInfo({
         fps: result.video_info.fps,
         duration_seconds: result.video_info.duration_seconds,
@@ -185,6 +209,7 @@ export default function Upload() {
       }
     } finally {
       setVideoUploading(false)
+      setUploadStatus(null)
     }
   }
 
@@ -194,17 +219,35 @@ export default function Upload() {
     const currentTaskId = task.id
     setTaskMeta(currentTaskId, task.name || taskName)
 
-    for (const file of datasetImages) {
-      const formData = new FormData()
-      formData.append('file', file)
-      await filesApi.upload(currentTaskId, formData, 'images')
+    const total = datasetImages.length + annotationFiles.length
+    let done = 0
+    const uploadOne = async (file: File) => {
+      await filesApi.uploadAuto(currentTaskId, file, 'images', (pct) =>
+        setUploadStatus(`正在上传 ${done + 1}/${total}：${file.name}${file.size > CHUNKED_UPLOAD_THRESHOLD ? ` ${pct}%` : ''}`),
+      )
+      done += 1
     }
 
-    // 上传预标注的 YOLO .txt 文件
-    for (const file of annotationFiles) {
-      const formData = new FormData()
-      formData.append('file', file)
-      await filesApi.upload(currentTaskId, formData, 'images')
+    try {
+      for (const file of datasetImages) {
+        await uploadOne(file)
+      }
+
+      // 上传预标注文件（YOLO .txt / COCO .json / VOC .xml）
+      for (const file of annotationFiles) {
+        await uploadOne(file)
+      }
+
+      // COCO / VOC 转换为 YOLO .txt，之后走和 LabelImg 预标注一致的流程
+      if (annotationFiles.some((f) => /\.(json|xml)$/i.test(f.name))) {
+        setUploadStatus('正在导入 COCO/VOC 标注...')
+        const summary = await filesApi.importAnnotations(currentTaskId, 'images')
+        if (summary.errors.length > 0) {
+          console.warn('标注导入部分文件失败', summary.errors)
+        }
+      }
+    } finally {
+      setUploadStatus(null)
     }
     if (datasetImages.length > 0) {
       setLabelingImageDir(`../backend/uploads/${currentTaskId}/images`)
@@ -231,8 +274,10 @@ export default function Upload() {
       }
       taskReadyForTextFallback = true
 
+      // 若用户未单独上传样板图，自动从待打标数据中抽取前 2 张作为视觉理解参考，降低小白操作门槛
+      const effectiveSamples = sampleImages.length > 0 ? sampleImages : datasetImages.slice(0, 2)
       const imagesBase64 = await Promise.all(
-        sampleImages.map((f) =>
+        effectiveSamples.map((f) =>
           new Promise<string>((resolve, reject) => {
             const reader = new FileReader()
             reader.onload = () => {
@@ -312,23 +357,40 @@ export default function Upload() {
         <p className="page-subtitle">系统会先理解你的业务需求，再结合可选样板图补充视觉细节，生成策略草案</p>
       </div>
 
-      {/* ── Incremental mode: badcase upload ─────────────────────────────────── */}
+      {/* ── Incremental mode: badcase / hard_samples upload ──────────────────── */}
       {trainConfig.incrementalMode && taskId && (
-        <div className="card-section" style={{ marginBottom: 24, background: 'rgba(245,158,11,0.04)', border: '1px solid rgba(245,158,11,0.3)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-            <span style={{ fontSize: 18 }}>⚡</span>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: '#92400e' }}>增量训练模式</div>
-              <div style={{ fontSize: 12, color: '#a16207', marginTop: 2 }}>
-                上传新的 badcase 图片，系统会用已有模型自动标注，再合并旧数据生成增量数据集
+        <div
+          className="card-section"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault()
+            handleIncrFilesSelected(e.dataTransfer.files)
+          }}
+          style={{ marginBottom: 24, background: 'rgba(245,158,11,0.04)', border: '1.5px dashed rgba(245,158,11,0.55)' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: 18 }}>🔁</span>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#92400e' }}>现场难例回流 · 增量微调模式</div>
+                <div style={{ fontSize: 12, color: '#a16207', marginTop: 2 }}>
+                  支持直接拖入或选择边缘服务 `serve_runtime.py` 自动收集的 <strong>hard_samples/</strong> 文件夹（自动过滤 .json，仅导入图片），系统会用留存的 `best.pt` 自动预标注并合并旧数据微调出下一版本模型！
+                </div>
               </div>
             </div>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setTrainConfig({ incrementalMode: false })}
+              style={{ flexShrink: 0 }}
+            >
+              退出增量模式
+            </button>
           </div>
 
           {/* Selected images list */}
           {incrImages.length > 0 && (
             <div style={{ marginBottom: 12, fontSize: 13, color: '#a16207' }}>
-              已选择 <strong>{incrImages.length}</strong> 张增量图片
+              已选择 <strong>{incrImages.length}</strong> 张增量/难例图片
               <span style={{ marginLeft: 12, color: 'var(--gray-400)', cursor: 'pointer' }}
                 onClick={() => setIncrImages([])}>
                 清除
@@ -344,15 +406,32 @@ export default function Upload() {
           )}
 
           {/* Actions */}
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => incrFolderInputRef.current?.click()}
+              style={{
+                padding: '10px 16px', borderRadius: 8, border: '1.5px solid rgba(245,158,11,0.6)',
+                background: 'rgba(245,158,11,0.1)', cursor: 'pointer', fontSize: 13, fontWeight: 700, color: '#92400e',
+              }}
+            >
+              📂 选择 hard_samples 文件夹
+            </button>
+            <input
+              ref={incrFolderInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: 'true', directory: 'true' } as Record<string, string>)}
+              style={{ display: 'none' }}
+              onChange={(e) => handleIncrFilesSelected(e.target.files)}
+            />
             <button
               onClick={() => incrFileInputRef.current?.click()}
               style={{
-                padding: '10px 18px', borderRadius: 8, border: '1.5px solid rgba(245,158,11,0.5)',
-                background: 'rgba(245,158,11,0.06)', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#92400e',
+                padding: '10px 16px', borderRadius: 8, border: '1px solid rgba(245,158,11,0.45)',
+                background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#92400e',
               }}
             >
-              📁 上传 Badcase 图片
+              🖼️ 选择多张 Badcase 图片
             </button>
             <input
               ref={incrFileInputRef}
@@ -466,7 +545,7 @@ export default function Upload() {
             ) : (
               <div style={{ padding: 20 }}>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-                  {sampleImages.map((img, i) => (
+                  {sampleImages.map((_img, i) => (
                     <div
                       key={i}
                       onClick={() => setActiveImageIndex(i)}
@@ -482,7 +561,7 @@ export default function Upload() {
                         position: 'relative',
                       }}
                     >
-                      <img src={URL.createObjectURL(img)} alt={`样板图 ${i + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <img src={sampleImageUrls[i] || ''} alt={`样板图 ${i + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                       <div style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.5)', color: '#fff', fontSize: 10, padding: '1px 5px', borderRadius: 4 }}>
                         {i + 1}
                       </div>
@@ -515,11 +594,13 @@ export default function Upload() {
                 </div>
 
                 <div style={{ borderRadius: 8, overflow: 'hidden', border: '1px solid var(--gray-100)' }}>
-                  <AnnotationCanvas
-                    imageUrl={URL.createObjectURL(sampleImages[activeImageIndex])}
-                    initialBoxes={activeBoxes}
-                    onBoxesChange={(boxes) => setSampleImageBoxes(activeImageIndex, boxes)}
-                  />
+                  {sampleImageUrls[activeImageIndex] && (
+                    <AnnotationCanvas
+                      imageUrl={sampleImageUrls[activeImageIndex]}
+                      initialBoxes={activeBoxes}
+                      onBoxesChange={(boxes) => setSampleImageBoxes(activeImageIndex, boxes)}
+                    />
+                  )}
                 </div>
                 <p style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 8, textAlign: 'center' }}>可在图上框出关键目标，帮助系统理解外观、尺度和位置关系</p>
               </div>
@@ -585,7 +666,7 @@ export default function Upload() {
               <input
                 ref={datasetFileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,text/plain,.txt"
+                accept="image/jpeg,image/png,text/plain,.txt,.json,.xml,application/json,text/xml"
                 multiple
                 onChange={(e) => handleDatasetFilesSelected(e.target.files)}
                 style={{ display: 'none' }}
@@ -686,6 +767,9 @@ export default function Upload() {
                 </>
               )}
             </button>
+            {uploadStatus && (
+              <div style={{ marginTop: 8, fontSize: 12, color: 'var(--gray-500)', textAlign: 'center' }}>{uploadStatus}</div>
+            )}
             {loading && (
               <div style={{
                 marginTop: 10,
@@ -711,6 +795,13 @@ export default function Upload() {
               </div>
             )}
           </div>
+
+          {/* 小白一键最佳配置推荐（随部署设备 + 业务描述 + 数据规模自动联动） */}
+          <SmartPresetCard
+            imageCount={datasetImages.length}
+            hasPreAnnotations={annotationFiles.length > 0}
+            compact
+          />
 
           {/* Hint */}
           <div className="card-section" style={{ background: 'var(--gray-50)', boxShadow: 'none', border: '1px solid var(--gray-100)' }}>

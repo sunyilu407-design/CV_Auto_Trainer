@@ -11,6 +11,7 @@ export default function PreAnnotatedToggle() {
     annotated_images: number
     total_boxes: number
     detected_classes: number[]
+    class_names?: string[]
     message: string
   } | null>(null)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -117,10 +118,13 @@ export default function PreAnnotatedToggle() {
               </p>
             <p style={{ fontSize: 11, color: 'var(--gray-500)', margin: '3px 0 0' }}>
               {checkError
-                ? '上传标注好的图片后将自动检测 YOLO 标注文件'
+                ? '上传标注好的图片后将自动检测 YOLO / COCO / VOC 标注文件'
                 : checkResult
                   ? detected
-                    ? `检测到 ${checkResult.annotated_images}/${checkResult.total_images} 张已标注图片，共 ${checkResult.total_boxes} 个框`
+                    ? `检测到 ${checkResult.annotated_images}/${checkResult.total_images} 张已标注图片，共 ${checkResult.total_boxes} 个框` +
+                      (checkResult.class_names && checkResult.class_names.length > 0
+                        ? `，类别：${checkResult.class_names.join('、')}`
+                        : '')
                     : '当前目录下未发现 YOLO 标注文件'
                   : ''}
             </p>

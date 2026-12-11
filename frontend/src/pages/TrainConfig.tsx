@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { useTaskStore } from '../store/taskStore'
 import { useSettingsStore } from '../store/settingsStore'
 import { trainingApi, TrainingEstimate } from '../api/backend'
-import { workerClient } from '../api/worker'
+import { workerClient, fetchGpuInfo, type GpuHardwareInfo } from '../api/worker'
 
 // ─── Model Catalog ────────────────────────────────────────────────────────────
 // Grouped by deployment device tier.
@@ -75,6 +75,18 @@ const TRAIN_MODELS: ModelOption[] = [
   { value: 'rtdetr-l.pt', label: 'RT-DETR-L', family: 'RT-DETR', map: '53.0', params: '32M', flops: '110G', fps: '160', tasks: ['检测'], tiers: ['server'], note: '密集/遮挡首选' },
   { value: 'rtdetr-x.pt', label: 'RT-DETR-X', family: 'RT-DETR', map: '54.8', params: '67M', flops: '234G', fps: '95', tasks: ['检测'], tiers: ['server'] },
 
+  // ── YOLO12（注意力机制）──────────────────────────────────────────────────
+  { value: 'yolo12n.pt', label: 'YOLO12n', family: 'YOLO12', map: '40.6', params: '2.6M', flops: '6.5G', fps: '520', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '区域注意力' },
+  { value: 'yolo12s.pt', label: 'YOLO12s', family: 'YOLO12', map: '48.0', params: '9.3M', flops: '21.4G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '复杂场景推荐' },
+  { value: 'yolo12m.pt', label: 'YOLO12m', family: 'YOLO12', map: '52.5', params: '20.2M', flops: '67.5G', fps: '260', tasks: ['检测'], tiers: ['desktop', 'server'] },
+
+  // ── YOLO11 专项多任务（分割 / 姿态 / 旋转框 / 分类）──────────────────────
+  { value: 'yolo11n-seg.pt', label: 'YOLO11n-Seg', family: 'YOLO11', map: '32.0', params: '2.9M', flops: '10.4G', fps: '480', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '实例分割' },
+  { value: 'yolo11s-seg.pt', label: 'YOLO11s-Seg', family: 'YOLO11', map: '39.0', params: '10.1M', flops: '35.5G', fps: '340', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '工业分割' },
+  { value: 'yolo11n-pose.pt', label: 'YOLO11n-Pose', family: 'YOLO11', map: '-', params: '2.9M', flops: '7.5G', fps: '540', tasks: ['姿态'], tiers: ['edge', 'desktop'], note: '关键点' },
+  { value: 'yolo11n-obb.pt', label: 'YOLO11n-OBB', family: 'YOLO11', map: '-', params: '2.7M', flops: '6.9G', fps: '520', tasks: ['旋转框'], tiers: ['edge', 'desktop'], note: '倾斜目标' },
+  { value: 'yolo11n-cls.pt', label: 'YOLO11n-Cls', family: 'YOLO11', map: '-', params: '1.6M', flops: '3.3G', fps: '1200', tasks: ['分类'], tiers: ['edge', 'desktop'], note: 'OK/NG分类' },
+
   // ── YOLOX ────────────────────────────────────────────────────────────────
   { value: 'yolox-s', label: 'YOLOX-S', family: 'YOLOX', map: '44.3', params: '9.0M', flops: '27G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'Anchor-Free · 无需锚框调参' },
   { value: 'yolox-m', label: 'YOLOX-M', family: 'YOLOX', map: '47.5', params: '25.3M', flops: '74G', fps: '240', tasks: ['检测'], tiers: ['desktop', 'server'] },
@@ -142,7 +154,11 @@ function SourceBadge({ label, variant }: { label: string; variant: keyof typeof 
 }
 
 export default function TrainConfig() {
-  const { taskId, trainConfig, trainConfigOverrides, setTrainConfig, applyRecommendedTrainConfig, setStage, setTrainingProgress, setArtifacts, setStage: setAppStage, algorithmPlan } = useTaskStore()
+  const { taskId, createdOnDevice, trainConfig, trainConfigOverrides, setTrainConfig, applyRecommendedTrainConfig, setStage, setTrainingProgress, setArtifacts, setStage: setAppStage, algorithmPlan, appliedPreset, presetMode } = useTaskStore()
+  const [gpuInfo, setGpuInfo] = useState<GpuHardwareInfo | null>(null)
+  useEffect(() => {
+    fetchGpuInfo().then(setGpuInfo).catch(() => setGpuInfo(null))
+  }, [])
   const { settings } = useSettingsStore()
   const trainingRecommendation = algorithmPlan?.pipeline_config?.training_recommendation
   const recommendationSummary = trainingRecommendation?.reason_summary
@@ -267,14 +283,18 @@ export default function TrainConfig() {
           })
         }
         if (msg.type === 'training_complete') {
-          const artifacts = (msg as unknown as { artifacts: Record<string, string> }).artifacts
+          const completeMsg = msg as unknown as {
+            artifacts?: Record<string, string>
+            metrics?: { current_map?: number; best_map?: number }
+          }
+          const artifacts = completeMsg.artifacts
           setArtifacts(artifacts ?? {})
           // 立即标记完成状态，触发预览推理 effect
           setTrainingProgress({
             state: 'done',
             currentEpoch: effectiveConfig.epochs,
             totalEpochs: effectiveConfig.epochs,
-            currentMap: 0,
+            currentMap: completeMsg.metrics?.best_map ?? completeMsg.metrics?.current_map ?? 0,
             startedAt: new Date().toISOString(),
           })
           // 非预览模式直接跳转
@@ -294,6 +314,7 @@ export default function TrainConfig() {
         ? trainConfig.incrementalDataYaml.replace(/^.*?\/uploads\//, '../backend/uploads/')
         : undefined
       workerClient.startLocalTraining({
+        task_id: taskId,
         dataset_dir: datasetDir,
         data_yaml: dataYaml,
         train_config: effectiveConfig as unknown as Record<string, unknown>,
@@ -341,6 +362,11 @@ export default function TrainConfig() {
             ? `增量训练 v${(algorithmPlan?.algorithm_plan?.training_version ?? 0) + 1}：基于已有模型微调`
             : '选择模型、训练模式与超参数'}
         </p>
+        {appliedPreset && presetMode === 'recommended' && (
+          <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.28)', fontSize: 12, color: '#047857' }}>
+            ✨ 已应用智能推荐训练配置（{appliedPreset.preset_tier_label}）：<strong>{appliedPreset.recommendations.base_model.value}</strong> · {appliedPreset.recommendations.train_params.imgsz}px · {appliedPreset.recommendations.train_params.epochs} 轮 · batch={appliedPreset.recommendations.train_params.batch}（以下任意参数仍可按专业需求手动调整）
+          </div>
+        )}
       </div>
 
       {trainingRecommendation && (
@@ -667,6 +693,75 @@ export default function TrainConfig() {
         </div>
       )}
 
+      {/* SAM 2.1 分割标注提示：未选 -seg 底座时提醒一键切换 */}
+      {settings.sam2SegEnabled && !trainConfig.model.includes('-seg') && (
+        <div style={{
+          marginBottom: 16,
+          padding: '12px 16px',
+          borderRadius: 10,
+          background: 'rgba(10,114,239,0.06)',
+          border: '1px solid rgba(10,114,239,0.3)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}>
+          <div style={{ fontSize: 12, color: '#1e40af', lineHeight: 1.6 }}>
+            <strong>提示：</strong>已启用 SAM 2.1 实例分割标注（YOLO-Seg），建议选择带 <code>-seg</code> 的分割底座进行训练。
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            style={{ flexShrink: 0 }}
+            onClick={() => setTrainConfig({ model: 'yolo11s-seg.pt' })}
+          >
+            切换为 YOLO11s-Seg
+          </button>
+        </div>
+      )}
+
+      {/* CPU → GPU 算力跃迁提示条 */}
+      {gpuInfo && gpuInfo.device === 'cuda' && (
+        createdOnDevice?.startsWith('cpu') || trainConfig.previewMode || trainConfig.epochs <= 5 || trainConfig.imgsz < 640
+      ) && (
+        <div style={{
+          marginBottom: 16,
+          padding: '14px 16px',
+          borderRadius: 10,
+          background: 'rgba(16,185,129,0.06)',
+          border: '1px solid rgba(16,185,129,0.3)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 16,
+        }}>
+          <div style={{ fontSize: 13, color: '#065f46', lineHeight: 1.6 }}>
+            <strong>🟢 已检测到本机 NVIDIA GPU：{gpuInfo.name}（{gpuInfo.totalMemoryGB} GB）</strong>
+            <div style={{ fontSize: 12, marginTop: 2 }}>
+              {createdOnDevice?.startsWith('cpu') ? '该任务原本在 CPU 环境创建，' : ''}当前配置偏保守（预览模式/低轮次或低分辨率）。可一键切换为本显卡的正式训练推荐配置。
+            </div>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            style={{ flexShrink: 0 }}
+            onClick={() => {
+              const rec = gpuInfo.recommendedTrainConfig
+              if (!rec) return
+              setTrainConfig({
+                trainMode: 'local',
+                model: rec.model,
+                imgsz: rec.imgsz,
+                batch: rec.batch,
+                epochs: rec.epochs,
+                previewMode: false,
+                localDevice: 0,
+              })
+            }}
+          >
+            一键应用 GPU 推荐配置
+          </button>
+        </div>
+      )}
+
       {/* Local GPU Device Select */}
       {trainConfig.trainMode === 'local' && (
         <div className="card-section" style={{ marginBottom: 16 }}>
@@ -674,17 +769,34 @@ export default function TrainConfig() {
             <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 0 }}>本地 GPU 设备</h3>
             <SourceBadge label={getSourceMeta('localDevice').label} variant={getSourceMeta('localDevice').variant} />
           </div>
-          <select
-            className="input"
-            value={trainConfig.localDevice}
-            onChange={(e) => setTrainConfig({ localDevice: Number(e.target.value) })}
-            style={{ maxWidth: 200 }}
-          >
-            <option value={0}>GPU 0（默认）</option>
-            <option value={1}>GPU 1</option>
-            <option value={2}>GPU 2</option>
-            <option value={3}>GPU 3</option>
-          </select>
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div>
+              <select
+                className="input"
+                value={trainConfig.localDevice}
+                onChange={(e) => setTrainConfig({ localDevice: Number(e.target.value) })}
+                style={{ maxWidth: 200 }}
+              >
+                <option value={0}>GPU 0（默认）</option>
+                <option value={1}>GPU 1</option>
+                <option value={2}>GPU 2</option>
+                <option value={3}>GPU 3</option>
+              </select>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <label style={{ fontSize: 12, color: 'var(--gray-500)', whiteSpace: 'nowrap' }}>Batch Size</label>
+              <input
+                type="number"
+                className="input"
+                min={1}
+                max={128}
+                placeholder="自动"
+                value={trainConfig.batch ?? ''}
+                onChange={(e) => setTrainConfig({ batch: e.target.value ? Number(e.target.value) : undefined })}
+                style={{ width: 90 }}
+              />
+            </div>
+          </div>
           <p style={{ fontSize: 12, color: 'var(--gray-400)', marginTop: 6 }}>
             如果你有多个 GPU，可以选择使用哪一个。默认使用第一个 GPU。
           </p>

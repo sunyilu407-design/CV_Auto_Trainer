@@ -29,6 +29,7 @@ class ModelFamily(str, Enum):
     YOLOV9 = "yolov9"
     YOLOV10 = "yolov10"
     YOLOV11 = "yolov11"
+    YOLO12 = "yolo12"
     YOLO26 = "yolo26"
     RT_DETR = "rt-detr"
     YOLOX = "yolox"
@@ -575,6 +576,174 @@ _BUILTIN_MODELS: list[dict] = [
     },
 
     # ══════════════════════════════════════════════════════════════
+    # YOLO12 系列 — 注意力机制架构（Area Attention），精度领先
+    # ══════════════════════════════════════════════════════════════
+    {
+        "model_id": "yolo12n.pt", "family": "yolo12", "variant": "nano",
+        "display_name": "YOLO12 Nano", "display_name_zh": "YOLO12 极小型（注意力架构）",
+        "task_types": ["detection"],
+        "input_size_default": 640, "input_size_options": [320, 640],
+        "params_m": 2.6, "flops_g": 6.5, "map50_coco": 56.0, "map50_95_coco": 40.6,
+        "fps_gpu": 520, "fps_cpu": 42,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml", "tflite"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO12 nano — attention-centric detector with high accuracy at tiny size",
+        "description_zh": "YOLO12 极小型，引入区域注意力机制，小参数下精度优于 YOLO11n",
+        "strengths": ["区域注意力", "小体积高精度", "Ultralytics 原生"],
+        "weaknesses": ["略慢于同档 CNN"],
+        "use_cases": ["边缘检测", "复杂背景小目标"],
+    },
+    {
+        "model_id": "yolo12s.pt", "family": "yolo12", "variant": "small",
+        "display_name": "YOLO12 Small", "display_name_zh": "YOLO12 小型（注意力架构）",
+        "task_types": ["detection"],
+        "input_size_default": 640, "input_size_options": [320, 640, 1280],
+        "params_m": 9.3, "flops_g": 21.4, "map50_coco": 64.5, "map50_95_coco": 48.0,
+        "fps_gpu": 380, "fps_cpu": 20,
+        "min_device_tier": "edge_mid", "recommended_device_tiers": ["edge_mid", "edge_high", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO12 small — balanced attention-centric object detector",
+        "description_zh": "YOLO12 小型，复杂遮挡/密集场景精度表现突出",
+        "strengths": ["注意力机制", "复杂场景精度高", "平衡速度与精度"],
+        "weaknesses": ["显存略高于 YOLOv8s"],
+        "use_cases": ["工业质检", "安防监控", "密集目标检测"],
+    },
+    {
+        "model_id": "yolo12m.pt", "family": "yolo12", "variant": "medium",
+        "display_name": "YOLO12 Medium", "display_name_zh": "YOLO12 中型（注意力架构）",
+        "task_types": ["detection"],
+        "input_size_default": 640, "input_size_options": [640, 1280],
+        "params_m": 20.2, "flops_g": 67.5, "map50_coco": 69.0, "map50_95_coco": 52.5,
+        "fps_gpu": 260, "fps_cpu": 9,
+        "min_device_tier": "desktop_gpu", "recommended_device_tiers": ["desktop_gpu", "server_gpu"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO12 medium — high-accuracy attention-based detector",
+        "description_zh": "YOLO12 中型，高精度注意力检测底座，适合 GPU 部署",
+        "strengths": ["高精度", "强上下文理解"],
+        "weaknesses": ["需 GPU"],
+        "use_cases": ["复杂工业缺陷", "高精度检测"],
+    },
+    {
+        "model_id": "yolo12l.pt", "family": "yolo12", "variant": "large",
+        "display_name": "YOLO12 Large", "display_name_zh": "YOLO12 大型（注意力架构）",
+        "task_types": ["detection"],
+        "input_size_default": 640, "input_size_options": [640, 1280],
+        "params_m": 26.4, "flops_g": 88.9, "map50_coco": 70.5, "map50_95_coco": 53.7,
+        "fps_gpu": 190, "fps_cpu": 5,
+        "min_device_tier": "desktop_gpu", "recommended_device_tiers": ["server_gpu"],
+        "export_formats": ["onnx", "engine", "openvino"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO12 large — top accuracy attention-centric YOLO detector",
+        "description_zh": "YOLO12 大型，服务器级高精度检测底座",
+        "strengths": ["顶级精度", "注意力架构"],
+        "weaknesses": ["需大显存"],
+        "use_cases": ["服务器端高精度检测", "细粒度缺陷"],
+    },
+
+    # ══════════════════════════════════════════════════════════════
+    # YOLO11 / YOLO26 专项多任务底座（分割 / 姿态 / 旋转框 / 分类）
+    # ══════════════════════════════════════════════════════════════
+    {
+        "model_id": "yolo11n-seg.pt", "family": "yolov11", "variant": "nano",
+        "display_name": "YOLO11n-Seg", "display_name_zh": "YOLO11 极小型实例分割",
+        "task_types": ["segmentation"],
+        "input_size_default": 640, "input_size_options": [320, 640],
+        "params_m": 2.9, "flops_g": 10.4, "map50_coco": 49.0, "map50_95_coco": 32.0,
+        "fps_gpu": 480, "fps_cpu": 35,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO11 nano instance segmentation — fast pixel-level masks",
+        "description_zh": "YOLO11 极小型实例分割，可输出像素级轮廓掩码，适合缺陷面积/边缘测量",
+        "strengths": ["像素级分割", "轻量高速", "配合 SAM2 标注"],
+        "weaknesses": ["需多边形标注"],
+        "use_cases": ["表面缺陷面积测量", "异形目标轮廓分割"],
+    },
+    {
+        "model_id": "yolo11s-seg.pt", "family": "yolov11", "variant": "small",
+        "display_name": "YOLO11s-Seg", "display_name_zh": "YOLO11 小型实例分割",
+        "task_types": ["segmentation"],
+        "input_size_default": 640, "input_size_options": [320, 640, 1280],
+        "params_m": 10.1, "flops_g": 35.5, "map50_coco": 57.5, "map50_95_coco": 39.0,
+        "fps_gpu": 340, "fps_cpu": 16,
+        "min_device_tier": "edge_mid", "recommended_device_tiers": ["edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO11 small instance segmentation — balanced mask accuracy and speed",
+        "description_zh": "YOLO11 小型实例分割，精度与速度均衡，工业分割首选",
+        "strengths": ["高精度掩码", "工业分割首选", "配合 SAM2 标注"],
+        "weaknesses": ["需多边形标注"],
+        "use_cases": ["工业裂纹/污渍分割", "精准区域统计"],
+    },
+    {
+        "model_id": "yolo26n-seg.pt", "family": "yolo26", "variant": "nano",
+        "display_name": "YOLO26n-Seg", "display_name_zh": "YOLO26 极小型实例分割",
+        "task_types": ["segmentation"],
+        "input_size_default": 640, "input_size_options": [320, 640],
+        "params_m": 2.7, "flops_g": 9.8, "map50_coco": 50.5, "map50_95_coco": 33.5,
+        "fps_gpu": 500, "fps_cpu": 38,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO26 nano instance segmentation — latest generation lightweight mask model",
+        "description_zh": "YOLO26 最新一代轻量实例分割底座",
+        "strengths": ["最新架构", "像素级分割", "边缘友好"],
+        "weaknesses": ["需多边形标注"],
+        "use_cases": ["边缘端实例分割", "缺陷轮廓提取"],
+    },
+    {
+        "model_id": "yolo11n-pose.pt", "family": "yolov11", "variant": "nano",
+        "display_name": "YOLO11n-Pose", "display_name_zh": "YOLO11 极小型姿态关键点",
+        "task_types": ["pose"],
+        "input_size_default": 640, "input_size_options": [320, 640],
+        "params_m": 2.9, "flops_g": 7.5, "map50_coco": None, "map50_95_coco": None,
+        "fps_gpu": 540, "fps_cpu": 44,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO11 nano keypoint/pose estimator",
+        "description_zh": "YOLO11 极小型关键点与姿态估计，适合人体摔倒、动作合规检测",
+        "strengths": ["人体/物体关键点", "实时高速"],
+        "weaknesses": ["需关键点标注"],
+        "use_cases": ["人员摔倒检测", "操作动作规范", "关键点定位"],
+    },
+    {
+        "model_id": "yolo11n-obb.pt", "family": "yolov11", "variant": "nano",
+        "display_name": "YOLO11n-OBB", "display_name_zh": "YOLO11 极小型旋转框",
+        "task_types": ["obb"],
+        "input_size_default": 640, "input_size_options": [640, 1024],
+        "params_m": 2.7, "flops_g": 6.9, "map50_coco": None, "map50_95_coco": None,
+        "fps_gpu": 520, "fps_cpu": 40,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "edge_mid", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO11 nano oriented bounding box detector",
+        "description_zh": "YOLO11 极小型旋转框检测，适合倾斜工件、条码、航拍密集目标",
+        "strengths": ["带角度旋转框", "减少背景冗余"],
+        "weaknesses": ["需旋转框标注"],
+        "use_cases": ["工业倾斜工件定位", "航拍车辆/船舶", "物流包裹"],
+    },
+    {
+        "model_id": "yolo11n-cls.pt", "family": "yolov11", "variant": "nano",
+        "display_name": "YOLO11n-Cls", "display_name_zh": "YOLO11 极小型图像分类",
+        "task_types": ["classification"],
+        "input_size_default": 224, "input_size_options": [224, 320],
+        "params_m": 1.6, "flops_g": 3.3, "map50_coco": None, "map50_95_coco": None,
+        "fps_gpu": 1200, "fps_cpu": 120,
+        "min_device_tier": "edge_low", "recommended_device_tiers": ["edge_low", "desktop_cpu", "desktop_gpu", "apple_silicon"],
+        "export_formats": ["onnx", "engine", "openvino", "coreml"],
+        "training_framework": "ultralytics", "weight_url": None,
+        "description": "YOLO11 nano image classifier — ultra-fast OK/NG or attribute classification",
+        "description_zh": "YOLO11 极小型图像分类，极速良品/不良品（OK/NG）或二级属性分类",
+        "strengths": ["极速推理", "纯分类无需画框"],
+        "weaknesses": ["仅整图分类"],
+        "use_cases": ["良品/不良品分类", "检测后二级属性识别"],
+    },
+
+    # ══════════════════════════════════════════════════════════════
     # RT-DETR 系列 — 实时 DETR，Transformer 检测兼顾速度
     # 适用：密集/重叠目标，高精度实时，GPU 推理
     # ══════════════════════════════════════════════════════════════
@@ -935,6 +1104,7 @@ class ModelRegistry:
         self,
         device_tier: str | None = None,
         task_type: str | None = None,
+        trainable_only: bool = True,
     ) -> str:
         """生成一段给 VLM 的模型目录摘要文本，用于辅助 VLM 做模型选择。"""
         models = self.list_models(
@@ -944,7 +1114,14 @@ class ModelRegistry:
         if not models:
             models = self.list_models(task_type=task_type)
 
-        lines = ["可选预训练模型列表："]
+        # 过滤掉本地 Ultralytics 训练器不支持的非 Ultralytics 架构，避免 VLM 推荐无法落地的底座
+        unsupported_families = {"yolox", "efficientdet", "rf-detr"}
+        if trainable_only:
+            filtered = [m for m in models if m.family not in unsupported_families]
+            if filtered:
+                models = filtered
+
+        lines = ["可选预训练模型列表（均为系统可直接训练或内置免训练模型）："]
         for m in models:
             if m.family == "ocr":
                 lines.append(

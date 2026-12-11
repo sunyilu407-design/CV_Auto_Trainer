@@ -1,14 +1,21 @@
+// 本地 Vite 开发模式（:5173）直连 Worker :7860；
+// 生产/魔搭 PORTS/Docker 单端口部署（由后端 :8000 托管页面）默认走同源反代 /worker-api 与 /ws，无需开放第二个端口！
+const IS_VITE_DEV = import.meta.env.DEV
 const WORKER_HOST =
   (import.meta.env.VITE_WORKER_HOST as string | undefined)?.trim() ||
   `${window.location.hostname}:7860`
 
 export const WORKER_HTTP_BASE =
   (import.meta.env.VITE_WORKER_HTTP_URL as string | undefined)?.trim() ||
-  `${window.location.protocol === 'https:' ? 'https' : 'http'}://${WORKER_HOST}`
+  (IS_VITE_DEV
+    ? `${window.location.protocol === 'https:' ? 'https' : 'http'}://${WORKER_HOST}`
+    : '/worker-api')
 
 const WS_BASE =
   (import.meta.env.VITE_WORKER_WS_URL as string | undefined)?.trim() ||
-  `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${WORKER_HOST}/ws`
+  (IS_VITE_DEV
+    ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${WORKER_HOST}/ws`
+    : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`)
 
 export type WorkerMessageType =
   | 'progress'
@@ -41,20 +48,26 @@ export interface ModelPrepState {
   steps: Record<string, { status: string; message: string }>
   error: string | null
   status: {
+    models_dir?: string
     yolo_world: {
       model: string
       selected_path: string
+      target_path?: string
+      store_path?: ModelPathSummary
       worker_path: ModelPathSummary
       cwd_path: ModelPathSummary
       installed: boolean
+      size_bytes?: number
     }
     clip: {
       model: string
+      target_path?: string
       cache: ModelPathSummary
       installed: boolean
     }
     moondream: {
       model: string
+      target_path?: string
       cache: ModelPathSummary
       installed: boolean
       incomplete_files: string[]
@@ -63,17 +76,48 @@ export interface ModelPrepState {
     }
     locate_anything?: {
       model: string
+      target_path?: string
       cache: ModelPathSummary
       installed: boolean
+      incomplete_files?: string[]
       size_bytes: number
     }
     eagle_vqa?: {
       model: string
+      target_path?: string
       cache: ModelPathSummary
       installed: boolean
+      incomplete_files?: string[]
       size_bytes: number
     }
   } | null
+}
+
+export interface GpuHardwareInfo {
+  type: 'gpu_info'
+  available: boolean
+  device: 'cuda' | 'mps' | 'cpu'
+  name?: string
+  totalMemoryGB?: number
+  usedMemoryGB?: number
+  freeMemoryGB?: number
+  torchVersion?: string
+  cudaMismatch?: boolean
+  nvidiaGpuDetected?: { name: string; totalMemoryGB: number } | null
+  warning?: string | null
+  recommendedTrainConfig?: {
+    model: string
+    imgsz: number
+    batch: number
+    epochs: number
+    previewMode: boolean
+  }
+}
+
+export async function fetchGpuInfo(): Promise<GpuHardwareInfo> {
+  const res = await fetch(`${WORKER_HTTP_BASE}/gpu-info`)
+  if (!res.ok) throw new Error('读取算力设备信息失败')
+  return res.json() as Promise<GpuHardwareInfo>
 }
 
 export async function fetchModelStatus() {
@@ -277,6 +321,9 @@ class WorkerClient {
     qa_threshold?: number
     use_existing_labels?: boolean
     skip_quality_check?: boolean
+    engine_preference?: string
+    vqa_engine_preference?: string
+    enable_sam2_seg?: boolean
   }) {
     this.send({ type: 'start_detection', payload })
   }
@@ -303,6 +350,7 @@ class WorkerClient {
   }
 
   startLocalTraining(payload: {
+    task_id?: string
     dataset_dir: string
     /** 增量训练时使用合并后的 data.yaml 路径 */
     data_yaml?: string

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { workerClient } from '../api/worker'
 import { useTaskStore } from '../store/taskStore'
+import { useSettingsStore } from '../store/settingsStore'
 import { buildDetectionClass } from '../utils/detectionPrompts'
 import GpuMonitor from '../components/GpuMonitor'
 import ModelStatus from '../components/ModelStatus'
@@ -53,7 +54,7 @@ const REJECT_REASON_LABEL: Record<string, string> = {
 }
 
 export default function LabelingProgress() {
-  const { labelingProgress, setStage, setLabeledImageCount, taskId, vlmResult, datasetImages, skipLabeling, skipQualityCheck, labelingImageDir } = useTaskStore()
+  const { labelingProgress, setStage, setLabeledImageCount, taskId, vlmResult, datasetImages, skipLabeling, skipQualityCheck, labelingImageDir, appliedPreset, presetMode } = useTaskStore()
   const startedRef = useRef(false)
   const [labelingIssue, setLabelingIssue] = useState<LabelingResult | null>(null)
   const [runId, setRunId] = useState(0)
@@ -139,6 +140,9 @@ export default function LabelingProgress() {
       imgsz: 1280,
       use_existing_labels: skipLabeling,
       skip_quality_check: skipQualityCheck,
+      engine_preference: useSettingsStore.getState().settings.detectionEngine || 'auto',
+      vqa_engine_preference: useSettingsStore.getState().settings.vqaEngine || 'auto',
+      enable_sam2_seg: Boolean(useSettingsStore.getState().settings.sam2SegEnabled),
     })
   }, [taskId, vlmResult, datasetImages.length, skipLabeling, skipQualityCheck, labelingImageDir, runId])
 
@@ -203,6 +207,11 @@ export default function LabelingProgress() {
               ? '首次使用需要下载质检模型，预计 1-5 分钟，请保持网络畅通'
               : 'YOLO-World 目标检测 → Moondream VQA 质检，全自动流水线'}
         </p>
+        {appliedPreset && presetMode === 'recommended' && (
+          <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.28)', fontSize: 12, color: '#047857' }}>
+            ✨ 当前已应用智能推荐配置：<strong>{appliedPreset.recommendations.detection_engine.label_zh}</strong> · {appliedPreset.recommendations.sam2_seg_enabled.label_zh} · {appliedPreset.recommendations.vqa_quality_check.label_zh}（可在下方随时自定义切换）
+          </div>
+        )}
       </div>
 
       {/* GPU Monitor — only show for GPU-based labeling */}

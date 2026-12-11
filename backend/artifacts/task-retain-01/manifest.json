@@ -1,0 +1,34 @@
+{
+  "task_id": "task-retain-01",
+  "bundle_version": "v1",
+  "artifacts": {
+    "best.pt": "C:\\Users\\33537\\AppData\\Local\\Temp\\pytest-of-33537\\pytest-24\\test_model_retention_and_full_0\\ws\\model_archive\\task-retain-01\\v1\\best.pt"
+  },
+  "model_pipeline": [],
+  "files": [
+    "pipeline.json",
+    "manifest.json",
+    "README.md",
+    "INTEGRATION_API.md",
+    "run_pipeline.py",
+    "run_video.py",
+    "serve_runtime.py",
+    "cameras.example.json",
+    "requirements_runtime.txt",
+    "Dockerfile.runtime",
+    "start_runtime.sh",
+    "start_runtime.bat",
+    "sample_input.json",
+    "sample_output.json",
+    "pipeline/__init__.py",
+    "pipeline/frame_adapter.py",
+    "pipeline/tracking_runtime.py",
+    "pipeline/event_engine.py",
+    "pipeline/runtime_session.py",
+    "pipeline/ocr_runtime.py",
+    "pipeline/signal_dispatcher.py",
+    "pipeline/edge_runtime_server.py",
+    "runtime_support.py",
+    "models/best.pt"
+  ]
+}

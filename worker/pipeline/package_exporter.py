@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List
 
 from pipeline.runtime_session import RuntimeSession
+from pipeline.signal_dispatcher import build_default_signal_config
 
 
 def _region_center(region: Dict[str, Any], fallback_x: float = 0.5) -> List[float]:
@@ -221,7 +223,16 @@ def _copy_runtime_modules(output_dir: Path) -> List[str]:
     bundle_pipeline_dir.mkdir(parents=True, exist_ok=True)
 
     copied_files = []
-    for name in ["__init__.py", "frame_adapter.py", "tracking_runtime.py", "event_engine.py", "runtime_session.py", "ocr_runtime.py"]:
+    for name in [
+        "__init__.py",
+        "frame_adapter.py",
+        "tracking_runtime.py",
+        "event_engine.py",
+        "runtime_session.py",
+        "ocr_runtime.py",
+        "signal_dispatcher.py",
+        "edge_runtime_server.py",
+    ]:
         source_path = source_dir / name
         if not source_path.exists():
             continue
@@ -233,8 +244,9 @@ def _copy_runtime_modules(output_dir: Path) -> List[str]:
         [
             "from pipeline.frame_adapter import normalize_observation_frames",
             "from pipeline.runtime_session import RuntimeSession",
+            "from pipeline.signal_dispatcher import SignalDispatcher",
             "",
-            "__all__ = ['RuntimeSession', 'normalize_observation_frames']",
+            "__all__ = ['RuntimeSession', 'SignalDispatcher', 'normalize_observation_frames']",
         ]
     )
     runtime_support_path = output_dir / "runtime_support.py"
@@ -257,8 +269,13 @@ def _build_readme(
         "- `manifest.json`：bundle 文件清单与产物映射",
         "- `sample_input.json`：示例 observation frame 输入",
         "- `sample_output.json`：随包 runtime 生成的示例输出",
-        "- `run_pipeline.py`：本地运行入口脚本",
-        "- `pipeline/`：随包导出的最小 runtime 实现",
+        "- `run_pipeline.py`：离线 JSON/JSONL 帧数据规则推演入口",
+        "- `run_video.py`：单路视频/RTSP 离线标注推理脚本",
+        "- `serve_runtime.py`：7×24 边缘视频流推理与外部信号网关微服务（支持 RTSP 断线重连、多路摄像头、Webhook / MQTT / Modbus TCP、REST `/status` `/health` `/stream.mjpeg` `/infer/image` 与 `hard_samples/` 难例自动收集）",
+        "- `INTEGRATION_API.md`：给外部业务系统/甲方开发的标准接口对接说明书",
+        "- `cameras.example.json`：多路摄像头（多鹤位）配置模板",
+        "- `Dockerfile.runtime` / `start_runtime.sh` / `start_runtime.bat`：一键部署启动脚本",
+        "- `pipeline/`：随包导出的完整 runtime 实现（含规则引擎与工业信号分发器）",
     ]
 
     # 检查是否有 OCR 步骤
@@ -298,6 +315,11 @@ def _build_readme(
         "`python run_pipeline.py --input sample_input.json --output output.json`",
         "`python run_pipeline.py --input sample_input.jsonl --output output.json`",
         "`python run_pipeline.py --input ./input_frames --output output.json`",
+        "",
+        "### 端到端视频 / 摄像头 / RTSP 推理（推荐现场部署）",
+        "",
+        "`python run_video.py --source test.mp4 --output annotated.mp4 --events-out events.json`",
+        "`python run_video.py --source rtsp://user:pass@ip:554/stream --events-out events.json --show`",
         "",
         "## 输出说明",
         "",
@@ -414,6 +436,358 @@ def _build_entrypoint_script() -> str:
     )
 
 
+def _build_video_entrypoint_script() -> str:
+    """生成可直接读取本地视频/摄像头/RTSP -> 加载 best.pt -> 驱动 RuntimeSession -> 输出标注视频与事件 JSON 的脚本。"""
+    return "\n".join(
+        [
+            "import argparse",
+            "import json",
+            "from pathlib import Path",
+            "",
+            "import cv2",
+            "import numpy as np",
+            "from ultralytics import YOLO",
+            "",
+            "from runtime_support import RuntimeSession",
+            "",
+            "CONFIG_PATH = Path(__file__).with_name('pipeline.json')",
+            "",
+            "def _find_default_weights(pipeline: dict) -> str:",
+            "    base_dir = Path(__file__).resolve().parent",
+            "    for step in pipeline.get('model_pipeline', []):",
+            "        rel = step.get('bundle_weight_path')",
+            "        if rel and (base_dir / rel).exists():",
+            "            return str(base_dir / rel)",
+            "    for cand in sorted(base_dir.glob('models/**/best.pt')):",
+            "        return str(cand)",
+            "    direct = base_dir / 'best.pt'",
+            "    if direct.exists():",
+            "        return str(direct)",
+            "    return pipeline.get('training_recommendation', {}).get('recommended_model', 'yolo11s.pt')",
+            "",
+            "def _draw_overlays(frame, pipeline: dict, events: list):",
+            "    h, w = frame.shape[:2]",
+            "    for idx, region in enumerate(pipeline.get('regions', []) or []):",
+            "        color = [(239, 114, 10), (16, 185, 129), (11, 158, 245), (246, 92, 139)][idx % 4]",
+            "        name = str(region.get('name') or region.get('region_id') or 'ROI')",
+            "        points = region.get('points')",
+            "        if isinstance(points, list) and len(points) >= 3:",
+            "            pts = np.array([[int(float(p[0]) * w), int(float(p[1]) * h)] for p in points], dtype=np.int32)",
+            "            cv2.polylines(frame, [pts], isClosed=True, color=color, thickness=2)",
+            "            cv2.putText(frame, name, (int(pts[0][0]), max(int(pts[0][1]) - 6, 18)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)",
+            "        elif region.get('bbox_xywhn') and len(region['bbox_xywhn']) >= 4:",
+            "            cx, cy, rw, rh = [float(v) for v in region['bbox_xywhn'][:4]]",
+            "            x1, y1 = int((cx - rw / 2) * w), int((cy - rh / 2) * h)",
+            "            x2, y2 = int((cx + rw / 2) * w), int((cy + rh / 2) * h)",
+            "            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)",
+            "            cv2.putText(frame, name, (x1 + 4, max(y1 + 18, 18)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)",
+            "    for line in pipeline.get('lines', []) or []:",
+            "        pts = line.get('points')",
+            "        if isinstance(pts, list) and len(pts) >= 2:",
+            "            p1 = (int(float(pts[0][0]) * w), int(float(pts[0][1]) * h))",
+            "            p2 = (int(float(pts[1][0]) * w), int(float(pts[1][1]) * h))",
+            "            cv2.line(frame, p1, p2, (0, 0, 255), 3)",
+            "    if events:",
+            "        banner_h = min(28 * len(events) + 12, max(60, h // 4))",
+            "        overlay = frame.copy()",
+            "        cv2.rectangle(overlay, (0, 0), (w, banner_h), (24, 24, 185), -1)",
+            "        cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)",
+            "        for i, ev in enumerate(events[:4]):",
+            "            txt = f\"ALERT: {ev.get('event_code')} ({ev.get('class_name') or '-' })\"",
+            "            cv2.putText(frame, txt, (12, 22 + i * 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)",
+            "",
+            "def main():",
+            "    parser = argparse.ArgumentParser(description='End-to-end video inference + rule engine runner')",
+            "    parser.add_argument('--source', required=True, help='video path, RTSP url, or webcam index (e.g. 0)')",
+            "    parser.add_argument('--weights', default='', help='path to best.pt (auto-detected if omitted)')",
+            "    parser.add_argument('--output', default='', help='optional annotated output video path (.mp4)')",
+            "    parser.add_argument('--events-out', default='events.json', help='output JSON path for triggered rule events')",
+            "    parser.add_argument('--conf', type=float, default=0.25)",
+            "    parser.add_argument('--iou', type=float, default=0.45)",
+            "    parser.add_argument('--frame-step', type=int, default=1, help='process every N-th frame')",
+            "    parser.add_argument('--show', action='store_true', help='display live preview window')",
+            "    args = parser.parse_args()",
+            "",
+            "    pipeline = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))",
+            "    weights_path = args.weights or _find_default_weights(pipeline)",
+            "    print(f'Loading YOLO weights: {weights_path}')",
+            "    model = YOLO(weights_path)",
+            "    session = RuntimeSession(pipeline)",
+            "",
+            "    source = int(args.source) if args.source.isdigit() else args.source",
+            "    cap = cv2.VideoCapture(source)",
+            "    if not cap.isOpened():",
+            "        raise RuntimeError(f'Cannot open video source: {args.source}')",
+            "",
+            "    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0",
+            "    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))",
+            "    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))",
+            "    writer = None",
+            "    if args.output:",
+            "        fourcc = cv2.VideoWriter_fourcc(*'mp4v')",
+            "        writer = cv2.VideoWriter(args.output, fourcc, fps / max(1, args.frame_step), (width, height))",
+            "",
+            "    all_events = []",
+            "    frame_idx = 0",
+            "    processed = 0",
+            "    try:",
+            "        while True:",
+            "            ret, frame = cap.read()",
+            "            if not ret:",
+            "                break",
+            "            frame_idx += 1",
+            "            if args.frame_step > 1 and (frame_idx - 1) % args.frame_step != 0:",
+            "                continue",
+            "            processed += 1",
+            "            ts_ms = int(cap.get(cv2.CAP_PROP_POS_MSEC) or ((frame_idx / fps) * 1000))",
+            "            h, w = frame.shape[:2]",
+            "            detections = []",
+            "            preds = model.predict(source=frame, conf=args.conf, iou=args.iou, verbose=False)",
+            "            for r in preds:",
+            "                if r.boxes is None:",
+            "                    continue",
+            "                for box in r.boxes:",
+            "                    cls_id = int(box.cls[0])",
+            "                    conf_val = float(box.conf[0])",
+            "                    x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)",
+            "                    label = model.names.get(cls_id, f'class_{cls_id}') if isinstance(model.names, dict) else str(cls_id)",
+            "                    detections.append({",
+            "                        'class_name': label,",
+            "                        'confidence': round(conf_val, 4),",
+            "                        'bbox_xywhn': [round(((x1 + x2) / 2.0) / w, 4), round(((y1 + y2) / 2.0) / h, 4), round(max(x2 - x1, 1) / w, 4), round(max(y2 - y1, 1) / h, 4)],",
+            "                    })",
+            "                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 0), 2)",
+            "                    cv2.putText(frame, f'{label} {conf_val:.2f}', (x1, max(y1 - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 220, 0), 2)",
+            "            res = session.process_frame({'frame_index': processed, 'timestamp_ms': ts_ms, 'detections': detections})",
+            "            frame_events = res.get('events', [])",
+            "            if frame_events:",
+            "                all_events.extend(frame_events)",
+            "                for ev in frame_events:",
+            "                    print(f'[ALERT {ts_ms/1000:.1f}s] {ev.get(\"event_code\")} -> {ev.get(\"payload\")}')",
+            "            _draw_overlays(frame, pipeline, frame_events)",
+            "            if writer is not None:",
+            "                writer.write(frame)",
+            "            if args.show:",
+            "                cv2.imshow('CV Auto Trainer Runtime', frame)",
+            "                if cv2.waitKey(1) & 0xFF == ord('q'):",
+            "                    break",
+            "    finally:",
+            "        cap.release()",
+            "        if writer is not None:",
+            "            writer.release()",
+            "        if args.show:",
+            "            cv2.destroyAllWindows()",
+            "",
+            "    Path(args.events_out).write_text(json.dumps({'frame_count': processed, 'events': all_events}, ensure_ascii=False, indent=2), encoding='utf-8')",
+            "    print(f'Done: processed {processed} frames, triggered {len(all_events)} events -> {args.events_out}')",
+            "",
+            "if __name__ == '__main__':",
+            "    main()",
+        ]
+    )
+
+
+def _build_serve_runtime_script() -> str:
+    return "\n".join(
+        [
+            "from pipeline.edge_runtime_server import main",
+            "",
+            "if __name__ == '__main__':",
+            "    main()",
+        ]
+    )
+
+
+def _build_integration_api_doc(task_id: str, pipeline_config: Dict[str, Any]) -> str:
+    rules = pipeline_config.get("rules", []) or []
+    regions = pipeline_config.get("regions", []) or []
+    signal_cfg = {**build_default_signal_config(), **(pipeline_config.get("signal_config") or {})}
+    summary = (pipeline_config.get("metadata") or {}).get("summary") or f"视觉算法服务 ({task_id})"
+
+    event_rows = []
+    for r in rules:
+        event_rows.append(
+            f"| `{r.get('event_code', '-')}` | `{r.get('rule_type', '-')}` | {r.get('description_zh') or r.get('name') or '-'} | `triggered` / `recovered` |"
+        )
+    if not event_rows:
+        event_rows.append("| `custom_event_detected` | `region_presence_duration` | 业务规则事件 | `triggered` / `recovered` |")
+    event_rows.append("| `camera_offline` | `system` | RTSP 视频流中断/摄像头离线 | `triggered` |")
+    event_rows.append("| `system_heartbeat` | `heartbeat` | 服务在线健康心跳 | `heartbeat` |")
+
+    sample_code = rules[0].get("event_code", "missing_wheel_chock") if rules else "missing_wheel_chock"
+    sample_cls = rules[0].get("target_class", "tire") if rules else "tire"
+    sample_region = regions[0].get("region_id", "primary_region") if regions else "primary_region"
+    mb_mappings = (signal_cfg.get("modbus_tcp") or {}).get("mappings") or []
+
+    lines = [
+        f"# 外部系统接口对接说明书（任务 `{task_id}`）",
+        "",
+        f"> **算法简介**：{summary}",
+        "",
+        "本文档随算法工程包自动生成，可直接交给发油控制系统、安防平台、MES 或 PLC/DCS 集成开发人员使用。",
+        "",
+        "---",
+        "",
+        "## 1. 快速启动边缘视觉微服务",
+        "",
+        "```bash",
+        "pip install -r requirements_runtime.txt",
+        "# 单路 RTSP 摄像头或本地视频启动（默认监听 8080 端口）",
+        "python serve_runtime.py --source rtsp://user:pass@192.168.1.10:554/stream --camera-id bay_01 --port 8080",
+        "# 多路鹤位共享同一模型权重",
+        "python serve_runtime.py --cameras cameras.example.json --port 8080",
+        "```",
+        "",
+        "---",
+        "",
+        "## 2. 本算法输出的事件码清单（`event_code`）",
+        "",
+        "| `event_code` | 算子类型 | 业务含义 | `state` 取值 |",
+        "| :--- | :--- | :--- | :--- |",
+        *event_rows,
+        "",
+        "> **联锁安全说明**：`state = \"triggered\"` 表示违规/事件触发（外部系统执行报警、禁止发油或停泵）；`state = \"recovered\"` 表示现场已整改恢复合规（外部系统可据此自动解除联锁）。",
+        "",
+        "---",
+        "",
+        "## 3. 对接方式一：HTTP Webhook 主动推送（推荐）",
+        "",
+        "当规则触发或恢复时，视觉服务会向 `pipeline.json -> signal_config.webhook.url` 发送 `POST` 请求（`Content-Type: application/json`，若配置了 `secret` 则附带 `X-Signature-256` HMAC 签名）：",
+        "",
+        "```json",
+        json.dumps(
+            {
+                "event_id": "evt_9a8b7c6d5e4f",
+                "task_id": task_id,
+                "camera_id": signal_cfg.get("camera_id", "cam_01"),
+                "event_code": sample_code,
+                "state": "triggered",
+                "severity": "alert",
+                "timestamp_ms": 1733904000000,
+                "timestamp_iso": "2026-12-11T08:00:00+00:00",
+                "region_id": sample_region,
+                "class_name": sample_cls,
+                "payload": {"duration_seconds": 3},
+                "snapshot_base64": "<可选告警抓拍图 Base64>",
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        "```",
+        "",
+        "### 接收端 Python (FastAPI) 示例",
+        "```python",
+        "from fastapi import FastAPI, Request",
+        "",
+        "app = FastAPI()",
+        "",
+        "@app.post('/vision/webhook')",
+        "async def on_vision_event(req: Request):",
+        "    data = await req.json()",
+        "    if data['state'] == 'triggered':",
+        "        print('触发告警/联锁:', data['camera_id'], data['event_code'])",
+        "    elif data['state'] == 'recovered':",
+        "        print('恢复合规/解除限制:', data['camera_id'], data['event_code'])",
+        "    return {'ok': True}",
+        "```",
+        "",
+        "---",
+        "",
+        "## 4. 对接方式二：REST API 实时状态拉取与画面嵌入",
+        "",
+        "- **发油前实时合规查验**：`GET http://<边缘IP>:8080/status` → 返回 `{\"compliant\": true/false, \"active_alerts\": [...]}`",
+        "- **服务与摄像头探活**：`GET http://<边缘IP>:8080/health` → 返回各路摄像头在线状态、FPS 与难例收集数量",
+        "- **实时叠加画面流（大屏直接嵌入）**：`<img src=\"http://<边缘IP>:8080/stream.mjpeg?camera_id=bay_01\" />`",
+        "- **单张抓拍图同步判定**：`curl -X POST -F \"file=@test.jpg\" http://<边缘IP>:8080/infer/image`",
+        "- **热更新规则（无需重启）**：`curl -X POST http://<边缘IP>:8080/reload-rules`",
+        "",
+        "---",
+        "",
+        "## 5. 对接方式三：MQTT & Modbus TCP（PLC / 声光报警器直连）",
+        "",
+        f"- **MQTT 主题**：`{(signal_cfg.get('mqtt') or {}).get('topic_prefix', 'cv_auto_trainer')}/<camera_id>/events` 与 `/heartbeat`",
+        f"- **Modbus TCP**：目标 `{(signal_cfg.get('modbus_tcp') or {}).get('host', '127.0.0.1')}:{(signal_cfg.get('modbus_tcp') or {}).get('port', 502)}`（支持零依赖 FC05 写线圈 / FC06 写寄存器）",
+    ]
+    if mb_mappings:
+        lines.append("")
+        lines.append("| `event_code` | 类型 | 寄存器/线圈地址 | 触发写入值 | 恢复写入值 |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for m in mb_mappings:
+            lines.append(
+                f"| `{m.get('event_code')}` | `{m.get('function', 'coil')}` | `{m.get('address', 0)}` | `{m.get('trigger_value', 1)}` | `{m.get('recover_value', 0)}` |"
+            )
+
+    hs = signal_cfg.get("hard_samples") or {}
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 6. 现场难例自动回流闭环（模型越用越准）",
+        "",
+        f"运行时会自动将置信度落在 `{hs.get('min_conf', 0.25)} ~ {hs.get('max_conf', 0.45)}` 的低置信度帧及告警原图保存到 `{hs.get('output_dir', 'hard_samples')}/`。",
+        "现场运行一段时间后，打开 CV Auto Trainer 顶部 **「我的任务」** → 找到当前项目 → 点击 **「回流难例增量微调」**，直接拖入 `hard_samples/` 文件夹即可用留存权重自动预标注并微调出下一版本模型。",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _build_cameras_example(pipeline_config: Dict[str, Any]) -> str:
+    sample = [
+        {
+            "camera_id": "bay_01",
+            "source": "rtsp://admin:password@192.168.1.101:554/stream1",
+            "regions": pipeline_config.get("regions", []),
+            "lines": pipeline_config.get("lines", []),
+        },
+        {
+            "camera_id": "bay_02",
+            "source": "rtsp://admin:password@192.168.1.102:554/stream1",
+            "regions": pipeline_config.get("regions", []),
+            "lines": pipeline_config.get("lines", []),
+        },
+    ]
+    return json.dumps(sample, ensure_ascii=False, indent=2)
+
+
+def _build_runtime_requirements() -> str:
+    return "\n".join([
+        "ultralytics>=8.3.0",
+        "opencv-python-headless>=4.9.0",
+        "numpy>=1.24.0",
+        "fastapi>=0.110.0",
+        "uvicorn[standard]>=0.29.0",
+        "python-multipart>=0.0.9",
+        "# 可选：如需启用 MQTT 推送请取消注释",
+        "# paho-mqtt>=2.0.0",
+    ])
+
+
+def _build_runtime_dockerfile() -> str:
+    return "\n".join([
+        "FROM python:3.11-slim",
+        "WORKDIR /app",
+        "RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*",
+        "COPY requirements_runtime.txt .",
+        "RUN pip install --no-cache-dir -r requirements_runtime.txt",
+        "COPY . .",
+        "EXPOSE 8080",
+        "CMD [\"python\", \"serve_runtime.py\", \"--host\", \"0.0.0.0\", \"--port\", \"8080\"]",
+    ])
+
+
+def build_algorithm_bundle_zip(bundle_dir: Path, zip_path: Path) -> Path:
+    """将整个算法工程包目录压缩为单个可直接拷去现场解压运行的 .zip。"""
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(bundle_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            if file_path.resolve() == zip_path.resolve():
+                continue
+            zf.write(file_path, arcname=file_path.relative_to(bundle_dir).as_posix())
+    return zip_path
+
+
 def export_algorithm_package(
     task_id: str,
     pipeline_config: Dict,
@@ -425,7 +799,15 @@ def export_algorithm_package(
     pipeline_path = output_dir / "pipeline.json"
     manifest_path = output_dir / "manifest.json"
     readme_path = output_dir / "README.md"
+    integration_doc_path = output_dir / "INTEGRATION_API.md"
     entrypoint_path = output_dir / "run_pipeline.py"
+    video_entrypoint_path = output_dir / "run_video.py"
+    serve_runtime_path = output_dir / "serve_runtime.py"
+    cameras_example_path = output_dir / "cameras.example.json"
+    requirements_path = output_dir / "requirements_runtime.txt"
+    dockerfile_path = output_dir / "Dockerfile.runtime"
+    start_sh_path = output_dir / "start_runtime.sh"
+    start_bat_path = output_dir / "start_runtime.bat"
     sample_input_path = output_dir / "sample_input.json"
     sample_output_path = output_dir / "sample_output.json"
 
@@ -435,6 +817,21 @@ def export_algorithm_package(
         pipeline_config=pipeline_config,
         output_dir=output_dir,
     )
+
+    # 单模型产物 best.pt 同步打入 bundle/models/best.pt，确保解压即跑
+    single_model_files: List[str] = []
+    if not multi_model_files and artifacts and artifacts.get("best.pt"):
+        src_best = Path(str(artifacts["best.pt"]))
+        if src_best.exists() and src_best.is_file():
+            models_dir = output_dir / "models"
+            models_dir.mkdir(parents=True, exist_ok=True)
+            dst_best = models_dir / "best.pt"
+            try:
+                if src_best.resolve() != dst_best.resolve():
+                    shutil.copyfile(src_best, dst_best)
+                single_model_files.append("models/best.pt")
+            except OSError:
+                pass
 
     # 外部清单仅展示公开 artifacts（剥离内部 __multi_model__ 等内部键）
     public_artifacts = {
@@ -462,23 +859,43 @@ def export_algorithm_package(
             "pipeline.json",
             "manifest.json",
             "README.md",
+            "INTEGRATION_API.md",
             "run_pipeline.py",
+            "run_video.py",
+            "serve_runtime.py",
+            "cameras.example.json",
+            "requirements_runtime.txt",
+            "Dockerfile.runtime",
+            "start_runtime.sh",
+            "start_runtime.bat",
             "sample_input.json",
             "sample_output.json",
         ]
         + bundled_runtime_files
-        + multi_model_files,
+        + multi_model_files
+        + single_model_files,
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     readme_path.write_text(_build_readme(task_id, public_artifacts, model_manifest) + "\n", encoding="utf-8")
+    integration_doc_path.write_text(_build_integration_api_doc(task_id, pipeline_config) + "\n", encoding="utf-8")
     entrypoint_path.write_text(_build_entrypoint_script() + "\n", encoding="utf-8")
+    video_entrypoint_path.write_text(_build_video_entrypoint_script() + "\n", encoding="utf-8")
+    serve_runtime_path.write_text(_build_serve_runtime_script() + "\n", encoding="utf-8")
+    cameras_example_path.write_text(_build_cameras_example(pipeline_config) + "\n", encoding="utf-8")
+    requirements_path.write_text(_build_runtime_requirements() + "\n", encoding="utf-8")
+    dockerfile_path.write_text(_build_runtime_dockerfile() + "\n", encoding="utf-8")
+    start_sh_path.write_bytes(b"#!/usr/bin/env bash\nset -e\npython3 serve_runtime.py \"$@\"\n")
+    start_bat_path.write_text("@echo off\r\npython serve_runtime.py %*\r\n", encoding="utf-8")
 
     return {
         "bundle_dir": str(output_dir),
         "pipeline_path": str(pipeline_path),
         "manifest_path": str(manifest_path),
         "readme_path": str(readme_path),
+        "integration_doc_path": str(integration_doc_path),
         "entrypoint_path": str(entrypoint_path),
+        "video_entrypoint_path": str(video_entrypoint_path),
+        "serve_runtime_path": str(serve_runtime_path),
         "sample_input_path": str(sample_input_path),
         "sample_output_path": str(sample_output_path),
         "runtime_support_path": str(output_dir / "runtime_support.py"),

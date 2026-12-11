@@ -235,12 +235,14 @@ async def negotiate_chat_stream(
                     None,
                 )
                 reply = last_assistant.get("content") if last_assistant else "对话已恢复，请继续。"
+                last_meta = (last_assistant.get("metadata") or {}) if last_assistant else {}
                 done_data = json.dumps({
                     "type": "done",
                     "conversation_id": conv.id,
                     "reply": reply,
                     "updated_config": conv.current_config,
                     "should_preview": False,
+                    "suggested_options": last_meta.get("suggested_options") or [],
                     "convergence": {"converged": conv.confirmed or False, "missing": []},
                 }, ensure_ascii=False)
                 yield f"event: done\ndata: {done_data}\n\n".encode()
@@ -274,8 +276,15 @@ async def negotiate_chat_stream(
                         yield f"event: text\ndata: {json.dumps({'type': 'text', 'content': ''}, ensure_ascii=False)}\n\n".encode()
                     await asyncio.sleep(0.02)
 
-                # 生成初始配置并持久化
+                # 生成初始配置并持久化（同时保留首轮结构化规则提示）
                 updated_config = orchestrator._fallback_config_from_vlm(initial_understanding)
+                if opening_response.intent_update:
+                    hints = dict(updated_config.get("algorithm_hints") or {})
+                    for k in ("events", "regions", "structured_rules", "extra_capabilities", "constraints"):
+                        if opening_response.intent_update.get(k):
+                            hints[k] = opening_response.intent_update[k]
+                    if hints:
+                        updated_config["algorithm_hints"] = hints
                 conv.current_config = updated_config
                 conv.algorithm_hints = updated_config.get("algorithm_hints")
                 conv.messages = [{
@@ -286,6 +295,7 @@ async def negotiate_chat_stream(
                         "should_regenerate": opening_response.should_regenerate,
                         "should_preview": opening_response.should_preview,
                         "converged": opening_response.converged,
+                        "suggested_options": opening_response.suggested_options,
                     },
                 }]
                 conv.confirmed = False
@@ -301,6 +311,7 @@ async def negotiate_chat_stream(
                     "reply": reply_text,
                     "updated_config": updated_config,
                     "should_preview": opening_response.should_preview,
+                    "suggested_options": opening_response.suggested_options,
                     "convergence": {
                         "converged": opening_response.converged,
                         "missing": opening_response.missing or [],
@@ -332,9 +343,15 @@ async def negotiate_chat_stream(
                         yield f"event: text\ndata: {json.dumps({'type': 'text', 'content': ''}, ensure_ascii=False)}\n\n".encode()
                     await asyncio.sleep(0.02)
 
-                # 使用默认配置
-                updated_config = {"classes": [], "vocab": {}, "algorithm_hints": {}}
+                # 使用默认配置（保留首轮结构化规则提示）
+                hints = {}
+                if opening_response.intent_update:
+                    for k in ("events", "regions", "structured_rules", "extra_capabilities", "constraints"):
+                        if opening_response.intent_update.get(k):
+                            hints[k] = opening_response.intent_update[k]
+                updated_config = {"classes": [], "vocab": {}, "algorithm_hints": hints}
                 conv.current_config = updated_config
+                conv.algorithm_hints = hints or None
                 conv.messages = [{
                     "role": "assistant",
                     "content": reply_text,
@@ -343,6 +360,7 @@ async def negotiate_chat_stream(
                         "should_regenerate": opening_response.should_regenerate,
                         "should_preview": opening_response.should_preview,
                         "converged": opening_response.converged,
+                        "suggested_options": opening_response.suggested_options,
                     },
                 }]
                 conv.confirmed = False
@@ -358,6 +376,7 @@ async def negotiate_chat_stream(
                     "reply": reply_text,
                     "updated_config": updated_config,
                     "should_preview": opening_response.should_preview,
+                    "suggested_options": opening_response.suggested_options,
                     "convergence": {
                         "converged": opening_response.converged,
                         "missing": opening_response.missing or [],
@@ -516,6 +535,7 @@ async def negotiate_chat_stream(
                     "should_preview": response_obj.should_preview,
                     "converged": response_obj.converged,
                     "config_updated": updated_config is not None,
+                    "suggested_options": response_obj.suggested_options,
                 },
             })
             conv.messages = messages
@@ -532,6 +552,7 @@ async def negotiate_chat_stream(
                 "reply": assistant_content,
                 "updated_config": updated_config,
                 "should_preview": response_obj.should_preview,
+                "suggested_options": response_obj.suggested_options,
                 "convergence": {
                     "converged": response_obj.converged,
                     "missing": response_obj.missing or [],

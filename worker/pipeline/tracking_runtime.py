@@ -51,12 +51,38 @@ def _bbox_iou(a_bbox: Optional[Sequence[Any]], b_bbox: Optional[Sequence[Any]]) 
     return inter_area / union_area
 
 
+def _point_in_polygon(px: float, py: float, points: Sequence[Sequence[Any]]) -> bool:
+    """射线法判定归一化坐标点是否在多边形 ROI 内。"""
+    n = len(points)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = _to_float(points[i][0]), _to_float(points[i][1])
+        xj, yj = _to_float(points[j][0]), _to_float(points[j][1])
+        intersects = ((yi > py) != (yj > py)) and (
+            px < (xj - xi) * (py - yi) / ((yj - yi) if abs(yj - yi) > 1e-12 else 1e-12) + xi
+        )
+        if intersects:
+            inside = not inside
+        j = i
+    return inside
+
+
 def _center_in_region(bbox_xywhn: Optional[Sequence[Any]], region: Dict[str, Any]) -> bool:
-    region_bbox = region.get("bbox_xywhn")
-    if not bbox_xywhn or not region_bbox or len(region_bbox) < 4:
+    if not bbox_xywhn or len(bbox_xywhn) < 2:
         return False
 
     cx, cy = _bbox_center(bbox_xywhn)
+    points = region.get("points")
+    if isinstance(points, (list, tuple)) and len(points) >= 3:
+        return _point_in_polygon(cx, cy, points)
+
+    region_bbox = region.get("bbox_xywhn")
+    if not region_bbox or len(region_bbox) < 4:
+        return False
+
     rcx, rcy, rw, rh = [_to_float(item) for item in region_bbox[:4]]
     left = rcx - rw / 2
     right = rcx + rw / 2
@@ -161,10 +187,43 @@ def _build_track_state(
         else timestamp_ms
     )
 
+    # 位移与停稳状态跟踪（支持车辆停稳、人员静止等规则）
+    cx, cy = _bbox_center(bbox_xywhn)
+    prev_bbox = previous.get("bbox_xywhn") if previous else None
+    displacement = _distance(prev_bbox, bbox_xywhn) if (previous and prev_bbox and bbox_xywhn) else 0.0
+
+    stationary_radius = 0.025
+    if previous and previous.get("stationary_anchor_xy") and len(previous["stationary_anchor_xy"]) >= 2:
+        ax = _to_float(previous["stationary_anchor_xy"][0], cx)
+        ay = _to_float(previous["stationary_anchor_xy"][1], cy)
+        anchor_drift = math.hypot(cx - ax, cy - ay)
+        if anchor_drift <= stationary_radius:
+            stationary_anchor_xy = [ax, ay]
+            stationary_since_ms = int(previous.get("stationary_since_ms", timestamp_ms))
+        else:
+            stationary_anchor_xy = [cx, cy]
+            stationary_since_ms = timestamp_ms
+    else:
+        stationary_anchor_xy = [cx, cy]
+        stationary_since_ms = timestamp_ms
+
+    stationary_duration_ms = max(timestamp_ms - stationary_since_ms, 0)
+
+    ocr_text = detection.get("ocr_text")
+    if ocr_text is None and previous:
+        ocr_text = previous.get("ocr_text")
+    code_val = detection.get("code")
+    if code_val is None and previous:
+        code_val = previous.get("code")
+    attributes = dict(previous.get("attributes") or {}) if previous else {}
+    if isinstance(detection.get("attributes"), dict):
+        attributes.update(detection["attributes"])
+
     track_state = {
         "track_id": track_id,
         "class_name": detection.get("class_name", previous.get("class_name", "target") if previous else "target"),
         "bbox_xywhn": bbox_xywhn,
+        "previous_bbox_xywhn": prev_bbox,
         "confidence": _to_float(detection.get("confidence", detection.get("conf", 1.0)), 1.0),
         "region_id": current_regions[0] if current_regions else detection.get("region_id"),
         "frame_index": frame_index,
@@ -176,12 +235,22 @@ def _build_track_state(
         "lost_frames": 0,
         "present_duration_ms": max(timestamp_ms - first_seen_timestamp_ms, 0),
         "present_duration_seconds": max(timestamp_ms - first_seen_timestamp_ms, 0) // 1000,
+        "displacement": round(displacement, 6),
+        "stationary_anchor_xy": stationary_anchor_xy,
+        "stationary_since_ms": stationary_since_ms,
+        "stationary_duration_ms": stationary_duration_ms,
         "regions_inside": current_regions,
         "entered_region_at": entered_region_at,
         "last_event_frame": dict(previous.get("last_event_frame", {})) if previous else {},
         "first_seen_timestamp_ms": first_seen_timestamp_ms,
         "previous_regions_inside": list(previous_regions),
     }
+    if ocr_text is not None:
+        track_state["ocr_text"] = ocr_text
+    if code_val is not None:
+        track_state["code"] = code_val
+    if attributes:
+        track_state["attributes"] = attributes
     return track_state
 
 

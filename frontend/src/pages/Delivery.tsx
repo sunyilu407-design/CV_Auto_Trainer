@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTaskStore } from '../store/taskStore'
 import { filesApi, trainingApi, TrainingReport, taskApi, algorithmApi } from '../api/backend'
 import TrainingHistory from '../components/TrainingHistory'
+import SignalIntegrationPanel from '../components/SignalIntegrationPanel'
 
 interface MultiModelArtifact {
   source: 'trained' | 'reuse' | 'failed'
@@ -24,14 +25,18 @@ const ROLE_LABELS: Record<string, string> = {
 // ── Quality Gate Panel ─────────────────────────────────────────────────────────────
 function QualityGatePanel({
   report,
+  accepted,
   onIncremental,
   onExpandClasses,
   onRevise,
+  onAcceptDelivery,
 }: {
   report: TrainingReport | null
+  accepted: boolean
   onIncremental: () => void
   onExpandClasses: () => void
   onRevise: () => void
+  onAcceptDelivery: () => void
 }) {
   const { algorithmPlan } = useTaskStore()
   const offlineEval = algorithmPlan?.offline_evaluation as {
@@ -125,7 +130,7 @@ function QualityGatePanel({
         </div>
       )}
 
-      {!overallPass && (
+      {!overallPass && !accepted && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
           <button onClick={onIncremental}
             style={{ padding: '14px 16px', borderRadius: 10, border: '1.5px solid rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.04)', cursor: 'pointer', textAlign: 'left' }}>
@@ -142,11 +147,16 @@ function QualityGatePanel({
             <div style={{ fontSize: 12, fontWeight: 700, color: '#6d28d9', marginBottom: 4 }}>C · 扩充检测类别</div>
             <div style={{ fontSize: 11, color: '#7c3aed', lineHeight: 1.5 }}>重新进入 IntentConfirm，补充遗漏的检测对象类别</div>
           </button>
-          <button onClick={() => {}}
-            style={{ padding: '14px 16px', borderRadius: 10, border: '1.5px solid rgba(107,114,128,0.2)', background: 'rgba(107,114,128,0.03)', cursor: 'pointer', textAlign: 'left' }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 4 }}>D · 接受并交付</div>
-            <div style={{ fontSize: 11, color: '#6b7280', lineHeight: 1.5 }}>忽略当前提示，继续使用当前模型进行部署</div>
+          <button onClick={onAcceptDelivery}
+            style={{ padding: '14px 16px', borderRadius: 10, border: '1.5px solid rgba(16,185,129,0.4)', background: 'rgba(16,185,129,0.05)', cursor: 'pointer', textAlign: 'left' }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#047857', marginBottom: 4 }}>D · 接受并交付</div>
+            <div style={{ fontSize: 11, color: '#065f46', lineHeight: 1.5 }}>确认使用当前模型直接交付，跳转下方下载模型与算法工程包</div>
           </button>
+        </div>
+      )}
+      {!overallPass && accepted && (
+        <div style={{ padding: '10px 14px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.3)', fontSize: 12, color: '#047857' }}>
+          ✓ 已确认按当前模型直接交付，请在下方下载权重文件或导出完整算法工程包。
         </div>
       )}
     </div>
@@ -193,6 +203,8 @@ export default function Delivery() {
   const [report, setReport] = useState<TrainingReport | null>(null)
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState<string | null>(null)
+  const [acceptedDelivery, setAcceptedDelivery] = useState(false)
+  const artifactsSectionRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!taskId) { setArtifactList([]); return }
@@ -304,9 +316,14 @@ export default function Delivery() {
       {/* Quality Gate Panel */}
       <QualityGatePanel
         report={report}
+        accepted={acceptedDelivery}
         onIncremental={handleIncremental}
         onExpandClasses={handleExpandClasses}
         onRevise={handleRevise}
+        onAcceptDelivery={() => {
+          setAcceptedDelivery(true)
+          setTimeout(() => artifactsSectionRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
+        }}
       />
 
       {/* Quick-append shortcut */}
@@ -320,13 +337,18 @@ export default function Delivery() {
         display: 'flex', alignItems: 'center', gap: 12,
       }}>
         <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#16a34a', flexShrink: 0, animation: 'pulse 2s ease-in-out infinite' }} />
-        <p style={{ fontSize: 14, color: '#15803d', margin: 0, fontWeight: 500 }}>
-          模型训练已成功完成！以下是训练产物，可直接下载使用
-        </p>
+        <div>
+          <p style={{ fontSize: 14, color: '#15803d', margin: 0, fontWeight: 600 }}>
+            模型训练已成功完成，并已自动在系统永久留存归档！
+          </p>
+          <p style={{ fontSize: 12, color: '#166534', margin: '3px 0 0' }}>
+            即使本地导出的权重丢失，也可随时打开右上角「我的任务」找回历史版本、重新下载部署包，或拖入现场 `hard_samples/` 难例做增量微调。
+          </p>
+        </div>
       </div>
 
       {/* Model Files */}
-      <div className="card-section" style={{ marginBottom: 16 }}>
+      <div ref={artifactsSectionRef} className="card-section" style={{ marginBottom: 16 }}>
         <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>模型权重</h3>
         {weightFiles.length === 0 && (
           <p style={{ fontSize: 12, color: 'var(--gray-500)', margin: 0 }}>当前还没有可下载的模型权重，请先完成云训练并等待产物回收。</p>
@@ -471,20 +493,25 @@ export default function Delivery() {
         )}
       </div>
 
+      {/* External Signal Integration & Full ZIP Bundle */}
+      {taskId && (
+        <SignalIntegrationPanel taskId={taskId} onZipDownloaded={() => setPackageReady(true)} />
+      )}
+
       {/* Algorithm package */}
       <div className="card-section" style={{ marginBottom: 32 }}>
-        <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>算法工程包</h3>
+        <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 12 }}>工程包单文件查看与下载</h3>
         <p style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 12, lineHeight: 1.6 }}>
-          导出 `pipeline.json`、`manifest.json`、`README.md` 和运行入口脚本，用于后续集成与二次开发。
+          除上方整包 ZIP 外，也可单独下载 `pipeline.json`、`INTEGRATION_API.md`（第三方对接文档）、`serve_runtime.py`、`run_video.py` 等文件。
         </p>
         <div className="flex gap-3" style={{ marginBottom: packageReady ? 14 : 0 }}>
           <button className="btn btn-secondary" onClick={handleExportPackage} disabled={packageLoading || !taskId}>
-            {packageLoading ? '导出中...' : '生成算法工程包'}
+            {packageLoading ? '刷新生成中...' : '刷新单文件清单'}
           </button>
         </div>
         {packageReady && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {['pipeline.json', 'manifest.json', 'README.md', 'run_pipeline.py', 'sample_input.json', 'sample_output.json'].map((name) => (
+            {['INTEGRATION_API.md', 'serve_runtime.py', 'run_video.py', 'pipeline.json', 'manifest.json', 'README.md', 'run_pipeline.py', 'sample_input.json', 'sample_output.json'].map((name) => (
               <button key={name} className="btn btn-secondary" onClick={() => handleDownload(name)} style={{ padding: '8px 16px', fontFamily: 'var(--font-mono)', fontSize: 12 }}>
                 下载 {name}
               </button>

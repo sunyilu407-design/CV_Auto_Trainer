@@ -8,6 +8,17 @@ from urllib.error import URLError
 from typing import Optional, Callable
 from pipeline.gpu_manager import gpu_stage, check_cancel_and_yield, CancelError, get_device
 from utils.image_files import list_image_files
+from utils.model_store import (
+    ensure_clip_cache_synced,
+    get_clip_dir,
+    get_local_hf_hub_dir,
+    get_models_dir,
+    get_ultralytics_dir,
+    resolve_clip_weight,
+    resolve_hf_repo_dir,
+    resolve_ultralytics_weight,
+    sync_ultralytics_weight_to_store,
+)
 
 CLIP_CACHE_DISPLAY_PATH = "~/.cache/clip/ViT-B-32.pt"
 CLIP_HF_MODEL_ID = "openai/clip-vit-base-patch32"
@@ -15,9 +26,10 @@ HF_CACHE_DISPLAY_PATH = "~/.cache/huggingface/hub"
 YOLO_WORLD_WEIGHT_NAME = "yolov8s-world.pt"
 MOONDREAM_MODEL_ID = "vikhyatk/moondream2"
 WORKER_ROOT = Path(__file__).resolve().parents[1]
-# HuggingFace Hub 下载超时（秒），国内网络建议设高一些
+# HuggingFace Hub 下载超时（秒），国内网络建议设高一些；禁用 hf_xet 避免在 Windows 代理下静默卡死
 HF_HUB_DOWNLOAD_TIMEOUT = int(os.getenv("HF_HUB_DOWNLOAD_TIMEOUT", "300"))
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", str(HF_HUB_DOWNLOAD_TIMEOUT))
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 # 国内网络优先使用 HF Mirror，避免 huggingface.co 超时
 _HF_ENDPOINT = os.getenv("HF_ENDPOINT", "").strip()
@@ -104,10 +116,7 @@ def _build_moondream_setup_error(exc: Exception) -> DetectionSetupError:
 
 
 def _resolve_yolo_world_weight() -> str:
-    worker_weight = WORKER_ROOT / YOLO_WORLD_WEIGHT_NAME
-    if worker_weight.exists():
-        return str(worker_weight)
-    return YOLO_WORLD_WEIGHT_NAME
+    return resolve_ultralytics_weight(YOLO_WORLD_WEIGHT_NAME)
 
 
 def _get_hf_hub_cache_dir() -> Path:
@@ -177,42 +186,71 @@ def _get_moondream_cache_details(moondream_dir: Path) -> dict:
     }
 
 
+def _download_hf_snapshot(repo_id: str) -> str:
+    """下载 HF 模型到项目统一的 models/huggingface/，若直连失败自动切国内镜像重试一次。"""
+    from huggingface_hub import snapshot_download
+
+    cache_dir = get_local_hf_hub_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        return snapshot_download(repo_id=repo_id, cache_dir=str(cache_dir))
+    except Exception:
+        if os.environ.get("HF_ENDPOINT", "").strip() == "https://hf-mirror.com":
+            raise
+        os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+        return snapshot_download(repo_id=repo_id, cache_dir=str(cache_dir))
+
+
 def get_model_cache_status() -> dict:
+    yolo_store_path = get_ultralytics_dir() / YOLO_WORLD_WEIGHT_NAME
     yolo_worker_path = WORKER_ROOT / YOLO_WORLD_WEIGHT_NAME
     yolo_cwd_path = Path.cwd() / YOLO_WORLD_WEIGHT_NAME
-    clip_path = Path(CLIP_CACHE_DISPLAY_PATH).expanduser()
-    # YOLO-World uses HF transformers CLIP, not the OpenAI .pt file
-    clip_hf_dir = _get_hf_hub_cache_dir() / f"models--{CLIP_HF_MODEL_ID.replace('/', '--')}"
-    moondream_dir = _get_hf_hub_cache_dir() / "models--vikhyatk--moondream2"
-    moondream_summary = _path_summary(moondream_dir)
-    moondream_details = _get_moondream_cache_details(moondream_dir)
-    
-    # LocateAnything 模型缓存目录
+    selected_yolo = _resolve_yolo_world_weight()
+    yolo_selected_file = Path(selected_yolo)
+    yolo_installed = yolo_selected_file.is_file() and yolo_selected_file.stat().st_size > 0
+
+    clip_found = resolve_clip_weight("ViT-B-32.pt")
+    clip_legacy_path = Path(CLIP_CACHE_DISPLAY_PATH).expanduser()
+    clip_hf_dir, clip_hf_details = resolve_hf_repo_dir(CLIP_HF_MODEL_ID)
+    clip_installed = bool(clip_found) or clip_hf_details["installed"]
+    clip_display_path = clip_found if clip_found else (clip_hf_dir if clip_hf_dir.exists() else get_clip_dir() / "ViT-B-32.pt")
+
+    moondream_dir, moondream_details = resolve_hf_repo_dir(
+        MOONDREAM_MODEL_ID, required_files=("config.json", "configuration_moondream.py")
+    )
     locate_anything_model_id = "nvidia/LocateAnything-3B"
-    locate_anything_dir = _get_hf_hub_cache_dir() / f"models--{locate_anything_model_id.replace('/', '--')}"
-    
-    # Eagle2.5 模型缓存目录
+    locate_anything_dir, locate_details = resolve_hf_repo_dir(locate_anything_model_id)
+
     eagle_vqa_model_id = "nvidia/Eagle2.5-8B"
-    eagle_vqa_dir = _get_hf_hub_cache_dir() / f"models--{eagle_vqa_model_id.replace('/', '--')}"
-    
+    eagle_vqa_dir, eagle_details = resolve_hf_repo_dir(eagle_vqa_model_id)
+
+    locate_summary = _path_summary(locate_anything_dir)
+    eagle_summary = _path_summary(eagle_vqa_dir)
+
     return {
+        "models_dir": str(get_models_dir()),
         "yolo_world": {
             "model": YOLO_WORLD_WEIGHT_NAME,
-            "selected_path": _resolve_yolo_world_weight(),
+            "selected_path": selected_yolo,
+            "target_path": str(yolo_store_path),
+            "store_path": _path_summary(yolo_store_path),
             "worker_path": _path_summary(yolo_worker_path),
             "cwd_path": _path_summary(yolo_cwd_path),
-            "installed": yolo_worker_path.exists() or yolo_cwd_path.exists(),
+            "installed": yolo_installed,
+            "size_bytes": yolo_selected_file.stat().st_size if yolo_installed else 0,
         },
         "clip": {
             "model": CLIP_HF_MODEL_ID,
-            "cache": _path_summary(clip_hf_dir) if clip_hf_dir.exists() else _path_summary(clip_path),
-            "installed": clip_hf_dir.exists() or clip_path.exists(),
+            "target_path": str(get_clip_dir() / "ViT-B-32.pt"),
+            "cache": _path_summary(clip_display_path),
+            "installed": clip_installed,
             "hf_cache": _path_summary(clip_hf_dir),
-            "legacy_cache": _path_summary(clip_path),
+            "legacy_cache": _path_summary(clip_legacy_path),
         },
         "moondream": {
             "model": MOONDREAM_MODEL_ID,
-            "cache": moondream_summary,
+            "target_path": str(get_local_hf_hub_dir() / f"models--{MOONDREAM_MODEL_ID.replace('/', '--')}"),
+            "cache": _path_summary(moondream_dir),
             "installed": moondream_details["installed"],
             "incomplete_files": moondream_details["incomplete_files"],
             "complete_snapshots": moondream_details["complete_snapshots"],
@@ -220,15 +258,19 @@ def get_model_cache_status() -> dict:
         },
         "locate_anything": {
             "model": locate_anything_model_id,
-            "cache": _path_summary(locate_anything_dir),
-            "installed": locate_anything_dir.exists(),
-            "size_bytes": _path_summary(locate_anything_dir)["size_bytes"],
+            "target_path": str(get_local_hf_hub_dir() / f"models--{locate_anything_model_id.replace('/', '--')}"),
+            "cache": locate_summary,
+            "installed": locate_details["installed"],
+            "incomplete_files": locate_details["incomplete_files"],
+            "size_bytes": locate_summary["size_bytes"],
         },
         "eagle_vqa": {
             "model": eagle_vqa_model_id,
-            "cache": _path_summary(eagle_vqa_dir),
-            "installed": eagle_vqa_dir.exists(),
-            "size_bytes": _path_summary(eagle_vqa_dir)["size_bytes"],
+            "target_path": str(get_local_hf_hub_dir() / f"models--{eagle_vqa_model_id.replace('/', '--')}"),
+            "cache": eagle_summary,
+            "installed": eagle_details["installed"],
+            "incomplete_files": eagle_details["incomplete_files"],
+            "size_bytes": eagle_summary["size_bytes"],
         },
     }
 
@@ -241,7 +283,6 @@ def prepare_yolo_world_cache(progress_callback: Optional[Callable] = None) -> di
         from ultralytics import YOLOWorld
 
         # ultralytics 8.4+ 在 set_classes() 时硬要求 `import clip`。
-        # 启动脚本应该已通过 `pip install --user` 预装好；如果未装，抛出明确指引。
         try:
             import clip  # noqa: F401
         except ImportError as _clip_exc:
@@ -254,10 +295,15 @@ def prepare_yolo_world_cache(progress_callback: Optional[Callable] = None) -> di
                 f"  原始错误: {_clip_exc}"
             ) from _clip_exc
 
+        # 离线优先：若 models/clip/ViT-B-32.pt 已存在，先同步到 ~/.cache/clip/
+        ensure_clip_cache_synced("ViT-B-32.pt")
         model = YOLOWorld(_resolve_yolo_world_weight())
+        sync_ultralytics_weight_to_store(YOLO_WORLD_WEIGHT_NAME)
         if progress_callback:
+            progress_callback("yolo_world", "complete", "YOLO-World 权重已就绪")
             progress_callback("clip", "running", "正在准备 CLIP 类别编码权重")
         model.set_classes(["object"])
+        ensure_clip_cache_synced("ViT-B-32.pt")
         if progress_callback:
             progress_callback("clip", "complete", "YOLO-World 和 CLIP 已准备完成")
         return get_model_cache_status()
@@ -270,12 +316,7 @@ def prepare_moondream_cache(progress_callback: Optional[Callable] = None) -> dic
     if progress_callback:
         progress_callback("moondream", "running", f"正在下载 {MOONDREAM_MODEL_ID}")
     try:
-        from huggingface_hub import snapshot_download
-
-        snapshot_download(
-            repo_id=MOONDREAM_MODEL_ID,
-            resume_download=True,
-        )
+        _download_hf_snapshot(MOONDREAM_MODEL_ID)
     except Exception as exc:
         if _is_moondream_setup_error(exc):
             raise _build_moondream_setup_error(exc) from exc
@@ -290,12 +331,7 @@ def prepare_locate_anything_cache(progress_callback: Optional[Callable] = None) 
     if progress_callback:
         progress_callback("locate_anything", "running", "正在下载 LocateAnything-3B 模型")
     try:
-        from huggingface_hub import snapshot_download
-
-        snapshot_download(
-            repo_id="nvidia/LocateAnything-3B",
-            resume_download=True,
-        )
+        _download_hf_snapshot("nvidia/LocateAnything-3B")
     except Exception as exc:
         raise LocateAnythingSetupError(
             f"下载 LocateAnything-3B 失败: {exc}"
@@ -310,12 +346,7 @@ def prepare_eagle_vqa_cache(progress_callback: Optional[Callable] = None) -> dic
     if progress_callback:
         progress_callback("eagle_vqa", "running", "正在下载 Eagle2.5-8B 模型（较大，请耐心等待）")
     try:
-        from huggingface_hub import snapshot_download
-
-        snapshot_download(
-            repo_id="nvidia/Eagle2.5-8B",
-            resume_download=True,
-        )
+        _download_hf_snapshot("nvidia/Eagle2.5-8B")
     except Exception as exc:
         raise EagleVqaSetupError(
             f"下载 Eagle2.5-8B 失败: {exc}"
@@ -469,6 +500,7 @@ def run_detection(
             from ultralytics import YOLOWorld
 
             device = get_device()
+            ensure_clip_cache_synced("ViT-B-32.pt")
             try:
                 model = YOLOWorld(_resolve_yolo_world_weight())
             except Exception as exc:
@@ -576,6 +608,20 @@ def _should_keep_box(scores: dict, min_confidence: float, thresholds: dict) -> t
     return True, "pass"
 
 
+def _resolve_raw_image_path(img_path: str, raw_boxes_path: str) -> str:
+    """跨机器兼容：raw_boxes.json 中的旧绝对路径不存在时，按文件名在同任务目录的 images/ 或 video_frames/ 中定位。"""
+    p = Path(img_path)
+    if p.is_file():
+        return str(p)
+    task_root = Path(raw_boxes_path).resolve().parent.parent
+    fname = Path(img_path.replace("\\", "/")).name
+    for sub in ("images", "video_frames", "labeled_images"):
+        cand = task_root / sub / fname
+        if cand.is_file():
+            return str(cand)
+    return img_path
+
+
 def run_quality_check(
     raw_boxes_path: str,
     min_confidence: float = 0.5,
@@ -609,14 +655,22 @@ def run_quality_check(
                 print(f"[Moondream2] Using HuggingFace endpoint: {hf_endpoint}")
             print(f"[Moondream2] Loading model {MOONDREAM_MODEL_ID} (first time may take a few minutes)...")
             try:
+                _, md_details = resolve_hf_repo_dir(
+                    MOONDREAM_MODEL_ID, required_files=("config.json", "configuration_moondream.py")
+                )
+                local_snapshot = md_details["complete_snapshots"][0] if md_details["installed"] else None
+                load_source = local_snapshot or MOONDREAM_MODEL_ID
+                load_kwargs = {"local_files_only": True} if local_snapshot else {"cache_dir": str(get_local_hf_hub_dir())}
                 model = AutoModelForCausalLM.from_pretrained(
-                    MOONDREAM_MODEL_ID,
+                    load_source,
                     trust_remote_code=True,
                     torch_dtype=dtype,
+                    **load_kwargs,
                 ).to(device)
                 tokenizer = AutoTokenizer.from_pretrained(
-                    MOONDREAM_MODEL_ID,
+                    load_source,
                     trust_remote_code=True,
+                    **load_kwargs,
                 )
             except Exception as exc:
                 if _is_moondream_setup_error(exc):
@@ -649,7 +703,8 @@ def run_quality_check(
             for img_path, boxes in raw_boxes.items():
                 check_cancel_and_yield()
 
-                img = cv2.imread(img_path)
+                resolved_img = _resolve_raw_image_path(img_path, raw_boxes_path)
+                img = cv2.imread(resolved_img)
                 if img is None:
                     processed += len(boxes)
                     continue
@@ -705,7 +760,7 @@ def run_quality_check(
                     if progress_callback:
                         progress_callback(processed, total, "quality_check")
 
-                passed_boxes[img_path] = passed
+                passed_boxes[resolved_img] = passed
 
             return passed_boxes, stats
 
@@ -1091,7 +1146,8 @@ def run_eagle_vqa_quality_check(
             for img_path, boxes in raw_boxes.items():
                 check_cancel_and_yield()
                 
-                img = cv2.imread(img_path)
+                resolved_img = _resolve_raw_image_path(img_path, raw_boxes_path)
+                img = cv2.imread(resolved_img)
                 if img is None:
                     processed += len(boxes)
                     continue
@@ -1128,7 +1184,7 @@ def run_eagle_vqa_quality_check(
                     if progress_callback:
                         progress_callback(processed, total, "eagle_vqa")
                 
-                passed_boxes[img_path] = passed
+                passed_boxes[resolved_img] = passed
             
             return passed_boxes, stats
     

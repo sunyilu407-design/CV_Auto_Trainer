@@ -621,6 +621,25 @@ export default function SettingsPanel({ onClose }: Props) {
                 { key: 'defaultTrainMode', label: '默认训练模式', options: [{ value: 'local', label: '本地训练' }, { value: 'cloud', label: '云端训练' }] },
                 { key: 'defaultModel', label: '默认模型', options: [{ value: 'yolo11n.pt', label: 'YOLO11n' }, { value: 'yolo11s.pt', label: 'YOLO11s（默认）' }, { value: 'yolo11m.pt', label: 'YOLO11m' }, { value: 'yolo11l.pt', label: 'YOLO11l' }, { value: 'rtdetr-l.pt', label: 'RT-DETR-L' }] },
                 { key: 'defaultAugmentStrength', label: '默认增强强度', options: [{ value: 'light', label: '轻度' }, { value: 'medium', label: '中度（默认）' }, { value: 'heavy', label: '重度' }] },
+                {
+                  key: 'detectionEngine',
+                  label: '自动打标引擎（基础 / 高精度）',
+                  options: [
+                    { value: 'auto', label: '自动路由（按显存与类别自动选择，默认）' },
+                    { value: 'yolo_world', label: '基础快速：YOLO-World + CLIP（4GB 显存 / CPU 可用）' },
+                    { value: 'grounding_dino', label: '高精度：Grounding DINO-tiny（擅长复杂描述与细粒度目标）' },
+                    { value: 'locate_anything', label: '高精度：LocateAnything-3B（需 8GB+ 显存，强语义/OCR定位）' },
+                  ],
+                },
+                {
+                  key: 'vqaEngine',
+                  label: 'VQA 质检引擎',
+                  options: [
+                    { value: 'auto', label: '自动选择（按显存自动匹配，默认）' },
+                    { value: 'moondream', label: 'Moondream2 五维度质检（轻量快速，6GB+ 显存）' },
+                    { value: 'eagle_vqa', label: 'Eagle2.5-8B VQA 质检（高精度强理解，24GB+ 显存）' },
+                  ],
+                },
               ].map(({ key, label, options }) => (
                 <div key={key} className="form-group">
                   <label className="form-label">{label}</label>
@@ -633,6 +652,32 @@ export default function SettingsPanel({ onClose }: Props) {
                   </select>
                 </div>
               ))}
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 14px',
+                  background: settings.sam2SegEnabled ? 'rgba(10,114,239,0.05)' : 'var(--gray-50)',
+                  borderRadius: 8,
+                  border: `1px solid ${settings.sam2SegEnabled ? 'rgba(10,114,239,0.25)' : 'var(--gray-100)'}`,
+                }}
+              >
+                <div>
+                  <p style={{ fontSize: 13, fontWeight: 500, margin: 0 }}>启用 SAM 2.1 实例分割细化（YOLO-Seg）</p>
+                  <p style={{ fontSize: 11, color: 'var(--gray-400)', margin: '2px 0 0', lineHeight: 1.5 }}>
+                    打标完成后自动用 SAM 2.1 将矩形框精修为像素级多边形轮廓（适合裂纹/污渍/异形轮廓分割，训练请选 YOLO11-Seg 底座）
+                  </p>
+                </div>
+                <label style={{ cursor: 'pointer', flexShrink: 0, marginLeft: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.sam2SegEnabled)}
+                    onChange={(e) => setSettings({ sam2SegEnabled: e.target.checked })}
+                  />
+                </label>
+              </div>
 
               <div
                 style={{

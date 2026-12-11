@@ -1,9 +1,113 @@
+import subprocess
 import torch
 import gc
 import threading
 from contextlib import contextmanager
 
 _current_stage = {"name": None, "cancelled": False, "lock": threading.Lock()}
+
+
+def detect_nvidia_smi_gpu() -> dict | None:
+    """用 nvidia-smi 探测物理 NVIDIA 显卡（即使当前装的是 CPU 版 PyTorch 也能检测到）。"""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if not out:
+            return None
+        first = out.splitlines()[0].split(",")
+        name = first[0].strip()
+        mem_gb = round(float(first[1].strip()) / 1024.0, 1) if len(first) > 1 else 0.0
+        return {"name": name, "totalMemoryGB": mem_gb}
+    except Exception:
+        return None
+
+
+def get_hardware_report() -> dict:
+    """返回本机实时算力画像，含 CUDA 错配告警与推荐训练参数。"""
+    device = get_device()
+    torch_ver = getattr(torch, "__version__", "unknown")
+    if device == "cuda":
+        props = torch.cuda.get_device_properties(0)
+        total = round(props.total_memory / 1e9, 1)
+        used = round(torch.cuda.memory_allocated(0) / 1e9, 1)
+        is_rocm = bool(getattr(torch.version, "hip", None)) or "+rocm" in torch_ver.lower()
+        backend_label = "ROCm" if is_rocm else "CUDA"
+        batch = 32 if total >= 48 else (16 if total >= 12 else (8 if total >= 6 else 4))
+        return {
+            "type": "gpu_info",
+            "available": True,
+            "device": "cuda",
+            "gpuBackend": backend_label,
+            "name": torch.cuda.get_device_name(0),
+            "totalMemoryGB": total,
+            "usedMemoryGB": used,
+            "freeMemoryGB": round(total - used, 1),
+            "torchVersion": torch_ver,
+            "cudaMismatch": False,
+            "nvidiaGpuDetected": None,
+            "warning": None,
+            "recommendedTrainConfig": {
+                "model": "yolo11s.pt" if total >= 8 else "yolo11n.pt",
+                "imgsz": 640,
+                "batch": batch,
+                "epochs": 50,
+                "previewMode": False,
+            },
+        }
+    if device == "mps":
+        free = round(get_free_memory_gb(), 1)
+        return {
+            "type": "gpu_info",
+            "available": True,
+            "device": "mps",
+            "name": "Apple Silicon (MPS)",
+            "totalMemoryGB": free,
+            "usedMemoryGB": 0.0,
+            "freeMemoryGB": free,
+            "torchVersion": torch_ver,
+            "cudaMismatch": False,
+            "nvidiaGpuDetected": None,
+            "warning": None,
+            "recommendedTrainConfig": {
+                "model": "yolo11s.pt",
+                "imgsz": 640,
+                "batch": 8,
+                "epochs": 50,
+                "previewMode": False,
+            },
+        }
+    nvidia = detect_nvidia_smi_gpu()
+    warning = None
+    if nvidia:
+        warning = (
+            f"检测到本机装有 NVIDIA 显卡 {nvidia['name']} ({nvidia['totalMemoryGB']} GB)，"
+            f"但当前 PyTorch ({torch_ver}) 未启用 CUDA！请切回系统自带的 CUDA Python "
+            f"（使用 `python cli.py setup --worker --system-python --keep-torch`），避免在显卡机器上用 CPU 空跑。"
+        )
+    return {
+        "type": "gpu_info",
+        "available": False,
+        "device": "cpu",
+        "name": "CPU",
+        "totalMemoryGB": round(get_free_memory_gb(), 1),
+        "usedMemoryGB": 0.0,
+        "freeMemoryGB": round(get_free_memory_gb(), 1),
+        "torchVersion": torch_ver,
+        "cudaMismatch": bool(nvidia),
+        "nvidiaGpuDetected": nvidia,
+        "warning": warning,
+        "recommendedTrainConfig": {
+            "model": "yolov8n.pt",
+            "imgsz": 320,
+            "batch": 4,
+            "epochs": 2,
+            "previewMode": True,
+        },
+    }
 
 
 def get_device() -> str:

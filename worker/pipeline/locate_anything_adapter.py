@@ -142,12 +142,16 @@ class LocateAnythingAdapter:
         with gpu_stage("locate_anything_load", required_gb=REQUIRED_VRAM_GB):
             try:
                 from locateanything_worker import LocateAnythingWorker
-                
-                logger.info(f"正在加载 LocateAnything: {LOCATE_ANYTHING_MODEL_ID}")
+                from utils.model_store import resolve_hf_repo_dir
+
+                _, la_details = resolve_hf_repo_dir(LOCATE_ANYTHING_MODEL_ID)
+                load_source = la_details["complete_snapshots"][0] if la_details["installed"] else LOCATE_ANYTHING_MODEL_ID
+
+                logger.info(f"正在加载 LocateAnything: {load_source}")
                 logger.info(f"设备: {self._device}, 精度: {self._torch_dtype}")
-                
+
                 self._worker = LocateAnythingWorker(
-                    LOCATE_ANYTHING_MODEL_ID,
+                    load_source,
                     torch_dtype=self._get_torch_dtype(),
                 )
                 

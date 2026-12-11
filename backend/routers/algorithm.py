@@ -2,6 +2,8 @@ import copy
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Optional
@@ -60,7 +62,35 @@ class AlgorithmPlanResponse(BaseModel):
 
 class AlgorithmPlanConfirmRequest(BaseModel):
     region_overrides: list[dict] = []
+    line_overrides: Optional[list[dict]] = None
+    rule_overrides: Optional[list[dict]] = None
     runtime_capability: Optional[dict] = None
+
+
+class AlgorithmPlanRulesUpdateRequest(BaseModel):
+    rules: Optional[list[dict]] = None
+    regions: Optional[list[dict]] = None
+    lines: Optional[list[dict]] = None
+    runtime_capability: Optional[dict] = None
+
+
+class RecommendPresetRequest(BaseModel):
+    user_description: str = ""
+    device_profile_id: str = "auto"
+    gpu_info: Optional[dict] = None
+    image_count: int = 0
+    has_pre_annotations: bool = False
+    target_count: int = 1
+    scenario_type: Optional[str] = None
+
+
+class SignalConfigUpdateRequest(BaseModel):
+    signal_config: dict
+
+
+class SignalTestRequest(BaseModel):
+    signal_config: Optional[dict] = None
+    event_code: str = "test_signal"
 
 
 class AlgorithmPlanNegotiateRequest(BaseModel):
@@ -84,6 +114,8 @@ class AlgorithmPlanReviseRequest(BaseModel):
 
 class AlgorithmPreviewRequest(BaseModel):
     region_overrides: list[dict] = []
+    line_overrides: Optional[list[dict]] = None
+    rule_overrides: Optional[list[dict]] = None
     sample_boxes: list[dict] = []
     observation_frames: list[dict] = []
 
@@ -242,6 +274,8 @@ def confirm_algorithm_plan(
         raise HTTPException(status_code=404, detail="Algorithm plan not found")
 
     region_overrides = payload.region_overrides if payload else []
+    line_overrides = payload.line_overrides if payload else None
+    rule_overrides = payload.rule_overrides if payload else None
     runtime_capability = payload.runtime_capability if payload else None
     algorithm_plan = copy.deepcopy(task.algorithm_plan)
 
@@ -252,15 +286,29 @@ def confirm_algorithm_plan(
             if item.get("region_id")
         }
         merged_regions = []
+        seen_ids = set()
         for region in algorithm_plan.get("regions", []):
-            override = overrides_by_id.get(region.get("region_id"))
+            rid = region.get("region_id")
+            override = overrides_by_id.get(rid)
             if override:
                 merged_region = dict(region)
                 merged_region.update(override)
                 merged_regions.append(merged_region)
+                seen_ids.add(rid)
             else:
                 merged_regions.append(region)
+                if rid:
+                    seen_ids.add(rid)
+        for rid, override in overrides_by_id.items():
+            if rid not in seen_ids:
+                merged_regions.append(dict(override))
         algorithm_plan["regions"] = merged_regions
+
+    if line_overrides is not None:
+        algorithm_plan["lines"] = list(line_overrides)
+    if rule_overrides is not None:
+        _validate_custom_rules_or_raise(rule_overrides)
+        algorithm_plan["rules"] = list(rule_overrides)
 
     task.algorithm_plan = algorithm_plan
     task.algorithm_plan_status = "confirmed"
@@ -462,14 +510,24 @@ def negotiate_algorithm_plan(
 
 @router.post("/package/{task_id}")
 def export_algorithm_package(task_id: str, current_user: dict = Depends(require_auth), db: Session = Depends(get_db)):
+    from services.model_retention import resolve_retained_weight
+
     task = get_task_for_user(db, task_id, current_user)
-    if not task.pipeline_config:
+    pipeline_cfg = task.pipeline_config
+    if not pipeline_cfg and task.algorithm_plan:
+        pipeline_cfg = compile_algorithm_pipeline(task.algorithm_plan)
+    if not pipeline_cfg:
         raise HTTPException(status_code=400, detail="Pipeline config not ready")
+
+    effective_artifacts = dict(task.artifact_paths or {})
+    retained_pt = resolve_retained_weight(task)
+    if retained_pt and retained_pt.is_file():
+        effective_artifacts["best.pt"] = str(retained_pt)
 
     package_result = export_task_algorithm_package(
         task_id=task.id,
-        pipeline_config=task.pipeline_config,
-        artifacts=task.artifact_paths or {},
+        pipeline_config=pipeline_cfg,
+        artifacts=effective_artifacts,
     )
     merged_artifacts = dict(task.artifact_paths or {})
     merged_artifacts.update(
@@ -477,7 +535,10 @@ def export_algorithm_package(task_id: str, current_user: dict = Depends(require_
             "pipeline.json": package_result["pipeline_path"],
             "manifest.json": package_result["manifest_path"],
             "README.md": package_result["readme_path"],
+            "INTEGRATION_API.md": package_result.get("integration_doc_path"),
             "run_pipeline.py": package_result["entrypoint_path"],
+            "run_video.py": package_result.get("video_entrypoint_path"),
+            "serve_runtime.py": package_result.get("serve_runtime_path"),
             "sample_input.json": package_result.get("sample_input_path"),
             "sample_output.json": package_result.get("sample_output_path"),
             "runtime_support.py": package_result.get("runtime_support_path"),
@@ -487,6 +548,249 @@ def export_algorithm_package(task_id: str, current_user: dict = Depends(require_
     db.commit()
 
     return {"code": 0, "msg": "ok", "data": package_result}
+
+
+@router.get("/package/{task_id}/download-zip")
+def download_algorithm_package_zip(
+    task_id: str,
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """一键导出并下载完整可独立部署的算法工程包 ZIP（含留存权重 best.pt、边缘微服务、对接文档与脚本）。"""
+    import os
+    import sys
+    import tempfile
+    from pathlib import Path
+    from services.model_retention import resolve_retained_weight
+
+    task = get_task_for_user(db, task_id, current_user)
+    pipeline_cfg = task.pipeline_config
+    if not pipeline_cfg and task.algorithm_plan:
+        pipeline_cfg = compile_algorithm_pipeline(task.algorithm_plan)
+    if not pipeline_cfg:
+        raise HTTPException(status_code=400, detail="当前任务尚未生成可导出的算法配置")
+
+    effective_artifacts = dict(task.artifact_paths or {})
+    retained_pt = resolve_retained_weight(task)
+    if retained_pt and retained_pt.is_file():
+        effective_artifacts["best.pt"] = str(retained_pt)
+
+    package_result = export_task_algorithm_package(
+        task_id=task.id,
+        pipeline_config=pipeline_cfg,
+        artifacts=effective_artifacts,
+    )
+
+    worker_path = str(Path(__file__).resolve().parents[2] / "worker")
+    if worker_path not in sys.path:
+        sys.path.insert(0, worker_path)
+    from pipeline.package_exporter import build_algorithm_bundle_zip
+
+    fd, tmp_zip = tempfile.mkstemp(prefix=f"alg_bundle_{task.id[:8]}_", suffix=".zip")
+    os.close(fd)
+    zip_path = build_algorithm_bundle_zip(Path(package_result["bundle_dir"]), Path(tmp_zip))
+    safe_name = f"algorithm_bundle_{task.id[:8]}.zip"
+
+    return FileResponse(
+        path=str(zip_path),
+        filename=safe_name,
+        media_type="application/zip",
+        background=BackgroundTask(lambda p=str(zip_path): Path(p).unlink(missing_ok=True)),
+    )
+
+
+@router.put("/plan/{task_id}/signals")
+def update_signal_config(
+    task_id: str,
+    payload: SignalConfigUpdateRequest,
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """保存外部系统信号对接配置（Webhook / MQTT / Modbus TCP / 难例回流）并重新编译 pipeline_config。"""
+    task = get_task_for_user(db, task_id, current_user)
+    plan = copy.deepcopy(task.algorithm_plan or {"summary": task.name, "targets": [], "regions": [], "rules": []})
+    plan["signal_config"] = dict(payload.signal_config or {})
+
+    compiled_pipeline = _recommended_pipeline_config(
+        algorithm_plan=plan,
+        db=db,
+        current_user=current_user,
+    )
+    compiled_pipeline["signal_config"] = plan["signal_config"]
+
+    task.algorithm_plan = plan
+    task.pipeline_config = compiled_pipeline
+    db.commit()
+
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": AlgorithmPlanResponse(
+            task_id=task.id,
+            status=task.algorithm_plan_status or "confirmed",
+            algorithm_plan=plan,
+            pipeline_config=compiled_pipeline,
+        ).model_dump(),
+    }
+
+
+@router.post("/plan/{task_id}/signals/test")
+def test_signal_dispatch(
+    task_id: str,
+    payload: SignalTestRequest,
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """发送一条实机测试信号给已配置的 Webhook / MQTT / Modbus TCP，供现场实施一键联调。"""
+    import sys
+    from pathlib import Path
+
+    task = get_task_for_user(db, task_id, current_user)
+    signal_cfg = payload.signal_config
+    if signal_cfg is None:
+        signal_cfg = ((task.pipeline_config or {}).get("signal_config")
+                      or (task.algorithm_plan or {}).get("signal_config")
+                      or {})
+
+    worker_path = str(Path(__file__).resolve().parents[2] / "worker")
+    if worker_path not in sys.path:
+        sys.path.insert(0, worker_path)
+    from pipeline.signal_dispatcher import SignalDispatcher
+
+    dispatcher = SignalDispatcher(signal_cfg, task_id=task.id)
+    result = dispatcher.send_test_signal(event_code=payload.event_code or "test_signal")
+    return {"code": 0, "msg": "ok", "data": result}
+
+
+def _validate_custom_rules_or_raise(rules: list[dict]) -> None:
+    """校验所有 custom_python_rule 的 AST 安全合法性。"""
+    import sys
+    from pathlib import Path
+
+    worker_path = str(Path(__file__).resolve().parents[2] / "worker")
+    if worker_path not in sys.path:
+        sys.path.insert(0, worker_path)
+    from pipeline.event_engine import validate_custom_rule_code
+
+    for rule in rules or []:
+        if rule.get("rule_type") == "custom_python_rule":
+            ok, err = validate_custom_rule_code(str(rule.get("code") or ""))
+            if not ok:
+                raise HTTPException(status_code=400, detail=f"自定义规则安全校验未通过：{err}")
+
+
+@router.post("/recommend-preset")
+def recommend_preset_endpoint(
+    payload: RecommendPresetRequest,
+    current_user: dict = Depends(require_auth),
+):
+    """结合部署设备、业务需求、本机算力与数据规模，为视觉小白生成一键最佳全链路系统配置推荐。"""
+    from services.preset_recommender import recommend_system_preset
+
+    preset = recommend_system_preset(
+        user_description=payload.user_description,
+        device_profile_id=payload.device_profile_id,
+        gpu_info=payload.gpu_info,
+        image_count=payload.image_count,
+        has_pre_annotations=payload.has_pre_annotations,
+        target_count=payload.target_count,
+        scenario_type=payload.scenario_type,
+    )
+    return {"code": 0, "msg": "ok", "data": preset}
+
+
+@router.get("/rule-operators")
+def get_rule_operators(current_user: dict = Depends(require_auth)):
+    """返回 R1 全部可执行规则算子目录与中文枚举标签，供前端规则蓝图编辑器使用。"""
+    from services.rule_operators import (
+        COMPARISON_OPERATOR_LABELS,
+        DIRECTION_LABELS,
+        GLOBAL_RULE_MODIFIERS,
+        OCR_MATCH_MODE_LABELS,
+        SPATIAL_RELATION_LABELS,
+        list_rule_operators,
+    )
+
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": {
+            "operators": list_rule_operators(),
+            "spatial_relations": SPATIAL_RELATION_LABELS,
+            "comparison_operators": COMPARISON_OPERATOR_LABELS,
+            "ocr_match_modes": OCR_MATCH_MODE_LABELS,
+            "directions": DIRECTION_LABELS,
+            "global_modifiers": GLOBAL_RULE_MODIFIERS,
+        },
+    }
+
+
+@router.put("/plan/{task_id}/rules")
+def update_algorithm_plan_rules(
+    task_id: str,
+    payload: AlgorithmPlanRulesUpdateRequest,
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """直接保存用户在前端编辑的规则、多边形区域与虚拟拌线，并立即重新编译 pipeline_config（无需重调 VLM）。"""
+    task = get_task_for_user(db, task_id, current_user)
+    if not task.algorithm_plan:
+        raise HTTPException(status_code=404, detail="Algorithm plan not found")
+
+    algorithm_plan = copy.deepcopy(task.algorithm_plan)
+    if payload.regions is not None:
+        algorithm_plan["regions"] = list(payload.regions)
+    if payload.lines is not None:
+        algorithm_plan["lines"] = list(payload.lines)
+    if payload.rules is not None:
+        _validate_custom_rules_or_raise(payload.rules)
+        algorithm_plan["rules"] = list(payload.rules)
+
+    # 同步刷新 4 步大白话实现蓝图与规则中文描述
+    from services.algorithm_planner import _build_implementation_steps_zh
+    from services.rule_operators import describe_rule_zh
+
+    regions_by_id = {r.get("region_id"): r for r in algorithm_plan.get("regions", []) if r.get("region_id")}
+    lines_by_id = {ln.get("line_id"): ln for ln in algorithm_plan.get("lines", []) if ln.get("line_id")}
+    target_labels = {
+        t.get("class_name"): t.get("display_name_zh") or t.get("class_name")
+        for t in algorithm_plan.get("targets", [])
+        if t.get("class_name")
+    }
+    for rule in algorithm_plan.get("rules", []):
+        rule["description_zh"] = describe_rule_zh(
+            rule,
+            regions_by_id=regions_by_id,
+            lines_by_id=lines_by_id,
+            target_labels=target_labels,
+        )
+    algorithm_plan["implementation_steps_zh"] = _build_implementation_steps_zh(
+        algorithm_plan.get("targets", []),
+        algorithm_plan.get("regions", []),
+        algorithm_plan.get("lines", []),
+        algorithm_plan.get("rules", []),
+    )
+
+    compiled_pipeline = _recommended_pipeline_config(
+        algorithm_plan=algorithm_plan,
+        db=db,
+        current_user=current_user,
+        runtime_capability=payload.runtime_capability,
+    )
+    task.algorithm_plan = algorithm_plan
+    task.pipeline_config = compiled_pipeline
+    db.commit()
+
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": AlgorithmPlanResponse(
+            task_id=task.id,
+            status=task.algorithm_plan_status or "draft",
+            algorithm_plan=algorithm_plan,
+            pipeline_config=compiled_pipeline,
+        ).model_dump(),
+    }
 
 
 @router.post("/preview/{task_id}")
@@ -500,11 +804,16 @@ def preview_algorithm(
     if not task.algorithm_plan:
         raise HTTPException(status_code=404, detail="Algorithm plan not found")
 
+    if payload.rule_overrides:
+        _validate_custom_rules_or_raise(payload.rule_overrides)
+
     preview_result = preview_algorithm_events(
         algorithm_plan=task.algorithm_plan,
         sample_boxes=payload.sample_boxes,
         observation_frames=payload.observation_frames,
         region_overrides=payload.region_overrides,
+        line_overrides=payload.line_overrides,
+        rule_overrides=payload.rule_overrides,
     )
     return {"code": 0, "msg": "ok", "data": preview_result}
 

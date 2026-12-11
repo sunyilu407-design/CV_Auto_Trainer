@@ -23,12 +23,13 @@ _PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
 
 def _resolve_path(p: str) -> Path:
-    """将前端传来的相对路径解析为绝对路径，与后端 _resolve_frontend_path 保持一致。"""
+    """将前端传来的相对路径解析为绝对路径，支持 CV_AUTO_TRAINER_WORKSPACE_DIR 共享目录。"""
     path = Path(p)
     if path.is_absolute():
         return path
-    # 去掉 '../backend/' 前缀（如 '../backend/uploads/...' -> 'backend/uploads/...'）
     parts = path.parts
+    if len(parts) >= 4 and parts[0] == ".." and parts[1] == "backend" and parts[2] == "uploads":
+        return (_resolve_upload_root().joinpath(*parts[3:])).resolve()
     if len(parts) >= 3 and parts[0] == ".." and parts[1] == "backend":
         resolved = _PROJECT_ROOT.joinpath(*parts[1:])
     else:
@@ -54,6 +55,10 @@ def _resolve_upload_root() -> Path:
     if env_root:
         p = Path(env_root)
         return p if p.is_absolute() else (Path.cwd() / p)
+
+    ws_root = os.getenv("CV_AUTO_TRAINER_WORKSPACE_DIR", "").strip()
+    if ws_root:
+        return (Path(ws_root).expanduser().resolve() / "uploads")
 
     # 自动检测：Worker 的 __file__ 是 worker/main.py
     # project_root = worker/../ = 项目根目录
@@ -99,14 +104,23 @@ app.add_middleware(
 )
 
 
+_ACTIVE_LOCAL_TRAINER_LOCK = Lock()
+_ACTIVE_LOCAL_TRAINER = None
+
+import copy
+
 _MODEL_PREP_LOCK = Lock()
 _MODEL_PREP_STATE = {
     "running": False,
     "include_moondream": False,
+    "include_locate_anything": False,
+    "include_eagle_vqa": False,
     "steps": {
         "yolo_world": {"status": "pending", "message": "等待检查 YOLO-World"},
         "clip": {"status": "pending", "message": "等待检查 CLIP"},
         "moondream": {"status": "optional", "message": "Moondream VQA 可选"},
+        "locate_anything": {"status": "optional", "message": "可选：Eagle 检测引擎（6GB+ 显存）"},
+        "eagle_vqa": {"status": "optional", "message": "可选：Eagle2.5 VQA（16GB+ 显存）"},
     },
     "error": None,
     "status": None,
@@ -124,17 +138,29 @@ def _set_model_prep_step(name: str, status: str, message: str):
 
 
 def _set_model_prep_status(status: dict):
+    labels = {
+        "yolo_world": ("YOLO-World 已就绪", "尚未安装 YOLO-World 权重", "pending"),
+        "clip": ("CLIP 已就绪", "尚未安装 CLIP 权重", "pending"),
+        "moondream": ("Moondream2 已就绪", "Moondream2 VQA 可选（未安装）", "optional"),
+        "locate_anything": ("LocateAnything-3B 已就绪", "可选：Eagle 检测引擎（未安装）", "optional"),
+        "eagle_vqa": ("Eagle2.5-8B 已就绪", "可选：Eagle2.5 VQA（未安装）", "optional"),
+    }
     with _MODEL_PREP_LOCK:
         _MODEL_PREP_STATE["status"] = status
-        if status["yolo_world"]["installed"]:
-            _MODEL_PREP_STATE["steps"]["yolo_world"]["status"] = "complete"
-            _MODEL_PREP_STATE["steps"]["yolo_world"]["message"] = "YOLO-World 已安装"
-        if status["clip"]["installed"]:
-            _MODEL_PREP_STATE["steps"]["clip"]["status"] = "complete"
-            _MODEL_PREP_STATE["steps"]["clip"]["message"] = "CLIP 已安装"
-        if status["moondream"]["installed"]:
-            _MODEL_PREP_STATE["steps"]["moondream"]["status"] = "complete"
-            _MODEL_PREP_STATE["steps"]["moondream"]["message"] = "Moondream2 已安装"
+        is_running = _MODEL_PREP_STATE["running"]
+        for key, (ok_msg, miss_msg, default_status) in labels.items():
+            info = status.get(key) or {}
+            step = _MODEL_PREP_STATE["steps"].setdefault(key, {"status": default_status, "message": miss_msg})
+            if info.get("installed"):
+                step["status"] = "complete"
+                step["message"] = ok_msg
+            elif not is_running and step.get("status") != "error":
+                if info.get("incomplete_files"):
+                    step["status"] = "error"
+                    step["message"] = f"缓存不完整（残留 {len(info['incomplete_files'])} 个未完成文件），请重新准备"
+                else:
+                    step["status"] = default_status
+                    step["message"] = miss_msg
 
 
 def _model_prep_progress(name: str, status: str, message: str):
@@ -170,6 +196,11 @@ def _run_model_prepare(
         logger.error(f"[模型准备] 失败: {exc}")
         with _MODEL_PREP_LOCK:
             _MODEL_PREP_STATE["error"] = str(exc)
+            # 把卡在 running 的步骤标为 error，避免前端一直显示“准备中”
+            for step in _MODEL_PREP_STATE["steps"].values():
+                if step.get("status") == "running":
+                    step["status"] = "error"
+                    step["message"] = f"下载/准备失败：{str(exc)[:120]}"
     finally:
         with _MODEL_PREP_LOCK:
             _MODEL_PREP_STATE["running"] = False
@@ -461,6 +492,8 @@ async def _handle_command(ws: WebSocket, data: dict):
             # 优先检查 Eagle 引擎（如果用户指定或自动选择）
             if eagle_engine_decision["engine"] == "locate_anything" and eagle_engine_decision["available"]:
                 chosen_engine = "locate_anything"
+                engine_reason = eagle_engine_decision.get("reason", "LocateAnything 自动选择")
+                engine_decision = eagle_engine_decision
             else:
                 # 回退到原有三路由逻辑
                 engine_decision = select_engine(
@@ -469,6 +502,7 @@ async def _handle_command(ws: WebSocket, data: dict):
                     user_preference=payload.get("engine_preference", "auto"),
                 )
                 chosen_engine = engine_decision["engine"] if not use_existing else "existing_labels"
+                engine_reason = engine_decision.get("reason", "")
 
             if not use_existing:
                 await _safe_ws_send(ws, {
@@ -477,7 +511,7 @@ async def _handle_command(ws: WebSocket, data: dict):
                     "current": 0,
                     "total": image_total,
                     "engine": chosen_engine,
-                    "message": f"打标引擎：{chosen_engine}（{engine_decision['reason']}）",
+                    "message": f"打标引擎：{chosen_engine}（{engine_reason}）",
                 })
 
             def _run_yolo_world(classes_subset):
@@ -678,18 +712,53 @@ async def _handle_command(ws: WebSocket, data: dict):
                         dim_thresholds=payload.get("qa_dim_thresholds"),
                     )
 
-            await asyncio.to_thread(
-                save_yolo_labels,
-                passed,
-                output_label_dir=resolved_output_label_dir,
-                output_image_dir=resolved_output_image_dir,
-            )
+            # 最终 NMS：合并多引擎/多轮检测后可能残留同类重复框；
+            # 用户自带的预标注不动。nms_iou_threshold<=0 可关闭。
+            nms_removed = 0
+            if not use_existing:
+                from utils.box_filter import DEFAULT_FINAL_NMS_IOU, nms_per_image
+
+                passed, nms_removed = nms_per_image(
+                    passed, payload.get("nms_iou_threshold", DEFAULT_FINAL_NMS_IOU)
+                )
+
+            enable_sam2_seg = bool(payload.get("enable_sam2_seg", False))
+            sam2_stats = None
+            if enable_sam2_seg and not use_existing:
+                from pipeline.sam2_refiner import save_yolo_seg_dataset
+
+                await _safe_ws_send(ws, {
+                    "type": "progress",
+                    "stage": "sam2_refine",
+                    "current": 0,
+                    "total": max(1, count_images_with_boxes(passed)),
+                    "message": "正在使用 SAM 2.1 生成像素级多边形掩码（YOLO-Seg）...",
+                })
+                sam2_stats = await asyncio.to_thread(
+                    save_yolo_seg_dataset,
+                    passed,
+                    output_label_dir=resolved_output_label_dir,
+                    output_image_dir=resolved_output_image_dir,
+                    weights=payload.get("sam2_weights", "sam2.1_b.pt"),
+                    progress_callback=make_progress,
+                )
+            else:
+                await asyncio.to_thread(
+                    save_yolo_labels,
+                    passed,
+                    output_label_dir=resolved_output_label_dir,
+                    output_image_dir=resolved_output_image_dir,
+                )
 
             class_balance = compute_class_balance(passed, payload.get("classes", []))
             result_payload = build_labeling_result(
                 raw_boxes, passed, use_existing, skip_quality_check, qc_stats, class_balance
             )
             result_payload["engine_used"] = engine_used
+            result_payload["nms_removed_count"] = nms_removed
+            result_payload["annotation_format"] = "yolo_seg" if (enable_sam2_seg and not use_existing) else "yolo_bbox"
+            if sam2_stats is not None:
+                result_payload["sam2_stats"] = sam2_stats
             await _safe_ws_send(ws, {
                 "type": "stage_complete",
                 "stage": "labeling",
@@ -758,7 +827,10 @@ async def _handle_command(ws: WebSocket, data: dict):
 
         from pipeline.local_trainer import LocalTrainer
 
+        global _ACTIVE_LOCAL_TRAINER
         trainer = LocalTrainer()
+        with _ACTIVE_LOCAL_TRAINER_LOCK:
+            _ACTIVE_LOCAL_TRAINER = trainer
 
         def _send(msg: dict):
             asyncio.run_coroutine_threadsafe(_safe_ws_send(ws, msg), loop)
@@ -817,6 +889,10 @@ async def _handle_command(ws: WebSocket, data: dict):
             })
             if task_id:
                 _notify_backend_error(task_id, str(e))
+        finally:
+            with _ACTIVE_LOCAL_TRAINER_LOCK:
+                if _ACTIVE_LOCAL_TRAINER is trainer:
+                    _ACTIVE_LOCAL_TRAINER = None
 
     elif cmd == "start_seed_training":
         from pipeline.seed_trainer import prepare_seed_dataset, run_seed_training
@@ -902,6 +978,10 @@ async def _handle_command(ws: WebSocket, data: dict):
 
     elif cmd == "cancel":
         cancel_current_stage()
+        with _ACTIVE_LOCAL_TRAINER_LOCK:
+            active_trainer = _ACTIVE_LOCAL_TRAINER
+        if active_trainer is not None:
+            await asyncio.to_thread(active_trainer.cancel)
         await _safe_ws_send(ws, {"type": "cancel_ack", "cancelled": True})
 
     elif cmd == "ping":
@@ -945,35 +1025,9 @@ def _notify_backend_error(task_id: str, error_msg: str):
 
 
 def _build_gpu_info_msg() -> dict:
-    device = get_device()
+    from pipeline.gpu_manager import get_hardware_report
 
-    if device == "cuda":
-        props = torch.cuda.get_device_properties(0)
-        total = props.total_memory / 1e9
-        used = torch.cuda.memory_allocated(0) / 1e9
-        return {
-            "type": "gpu_info",
-            "available": True,
-            "device": "cuda",
-            "name": torch.cuda.get_device_name(0),
-            "totalMemoryGB": round(total, 1),
-            "usedMemoryGB": round(used, 1),
-            "freeMemoryGB": round(total - used, 1),
-        }
-
-    if device == "mps":
-        free = get_free_memory_gb()
-        return {
-            "type": "gpu_info",
-            "available": True,
-            "device": "mps",
-            "name": "Apple Silicon (MPS)",
-            "totalMemoryGB": round(free, 1),
-            "usedMemoryGB": 0.0,
-            "freeMemoryGB": round(free, 1),
-        }
-        
-    return {"type": "gpu_info", "available": False, "device": "cpu"}
+    return get_hardware_report()
 
 
 @app.get("/gpu-info")
@@ -983,11 +1037,10 @@ def get_gpu_info():
 
 @app.get("/model-status")
 def get_model_status():
-    status = _refresh_model_status_only()
+    _refresh_model_status_only()
 
     with _MODEL_PREP_LOCK:
-        _MODEL_PREP_STATE["status"] = status
-        return dict(_MODEL_PREP_STATE)
+        return copy.deepcopy(_MODEL_PREP_STATE)
 
 
 @app.post("/prepare-models")

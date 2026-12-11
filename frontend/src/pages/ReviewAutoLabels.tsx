@@ -32,12 +32,16 @@ export default function ReviewAutoLabels() {
     color: classColor(i),
   }))
 
+  // 用 hook 订阅 authStore，token 异步 hydrate 时请求头与 imageUrl 会重算
+  const authToken = useAuthStore((s) => s.token)
+
   // Load review images list
   useEffect(() => {
     if (!taskId) return
     setLoading(true)
+    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {}
     // List images that have review labels
-    fetch(`/api/files/${taskId}/review-labels`)
+    fetch(`/api/files/${taskId}/review-labels`, { headers })
       .then((r) => r.json())
       .then((data) => {
         const list: ReviewImage[] = (data.data || []).map((name: string) => ({
@@ -48,12 +52,10 @@ export default function ReviewAutoLabels() {
       })
       .catch(() => setImages([]))
       .finally(() => setLoading(false))
-  }, [taskId])
+  }, [taskId, authToken])
 
   const currentImage = images[currentIndex] || null
 
-  // 用 hook 订阅 authStore，token 异步 hydrate 时 imageUrl 会重算
-  const authToken = useAuthStore((s) => s.token)
   // Build image URL — <img> 加载无法附加 Authorization header，
   // 所以把 token 拼到 query string，后端 serve_dataset_image 端点有 fallback 鉴权。
   const imageUrl = currentImage && taskId
@@ -66,7 +68,8 @@ export default function ReviewAutoLabels() {
       setBoxes([])
       return
     }
-    fetch(`/api/files/${taskId}/review-labels/${encodeURIComponent(currentImage.stem)}`)
+    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {}
+    fetch(`/api/files/${taskId}/review-labels/${encodeURIComponent(currentImage.stem)}`, { headers })
       .then((r) => r.json())
       .then((data) => {
         if (data.data && imgNatSize) {
@@ -83,7 +86,7 @@ export default function ReviewAutoLabels() {
         }
       })
       .catch(() => setBoxes([]))
-  }, [taskId, currentImage, imgNatSize])
+  }, [taskId, currentImage, imgNatSize, authToken])
 
   const handleAccept = useCallback(() => {
     if (!currentImage || !taskId || !imgNatSize) return

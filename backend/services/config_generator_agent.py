@@ -81,6 +81,8 @@ CONFIG_OUTPUT_SCHEMA = {
                 "needs_ocr": {"type": "boolean"},
                 "events": {"type": "array", "items": {"type": "object"}},
                 "regions": {"type": "array", "items": {"type": "object"}},
+                "lines": {"type": "array", "items": {"type": "object"}},
+                "structured_rules": {"type": "array", "items": {"type": "object"}},
                 "performance_hint": {"type": "string"},
                 "multi_model_needed": {"type": "boolean"},
                 "suggested_pipeline_roles": {"type": "array", "items": {"type": "string"}},
@@ -141,6 +143,8 @@ CONFIG_GENERATOR_SYSTEM_PROMPT = """\
 - `needs_ocr`：是否需要文字识别
 - `events`：事件定义列表 [{"name_zh": "...", "trigger": "..."}]
 - `regions`：区域定义 [{"label": "...", "purpose": "..."}]
+- `lines`：如涉及越线/计数，填写虚拟拌线 [{"name": "...", "direction": "in|out|both"}]
+- `structured_rules`：将对话确认的规则逻辑保留为结构化列表（如 rule_type, target_class, required_class, spatial_relation, trigger_when, require_stationary, stationary_seconds, duration_seconds, cooldown_seconds, operator, threshold, match_mode, pattern 等），直接透传给后续算法方案规划器
 - `performance_hint`：性能要求（real_time/near_real_time/offline）
 - `multi_model_needed`：是否需要多模型协作
 - `suggested_pipeline_roles`：建议的 pipeline 角色列表
@@ -149,8 +153,8 @@ CONFIG_GENERATOR_SYSTEM_PROMPT = """\
 ## CLIP 友好参考词表
 
 - People: person, worker, pedestrian, cyclist, driver
-- Vehicles: car, truck, bus, motorcycle, bicycle, forklift, excavator
-- Safety: hard_hat, safety_vest, face_mask, glove
+- Vehicles: car, truck, tanker_truck, tire, wheel, bus, motorcycle, bicycle, forklift, excavator
+- Oil Depot & Safety: fuel_nozzle, loading_arm, tank_compartment, wheel_chock, grounding_clamp, fire_extinguisher, hard_hat, safety_vest, face_mask, glove
 - Industrial: bottle, box, pallet, pipe, valve, screw, bearing
 - Animals: dog, cat, bird, cow, horse
 - Medical: syringe, pill, bandage

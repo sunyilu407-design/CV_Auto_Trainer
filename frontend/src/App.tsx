@@ -16,10 +16,12 @@ import ManualAnnotation from './pages/ManualAnnotation'
 import SeedTraining from './pages/SeedTraining'
 import ReviewAutoLabels from './pages/ReviewAutoLabels'
 import SettingsPanel from './components/SettingsPanel'
+import TaskDrawer from './components/TaskDrawer'
 import Login from './pages/Login'
 import { useTaskStore, Stage } from './store/taskStore'
 import { useSettingsStore } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
+import { fetchGpuInfo, type GpuHardwareInfo } from './api/worker'
 
 const WORKFLOW_STAGES: { key: Stage; label: string; accent: string }[] = [
   { key: 'upload', label: '需求录入', accent: '#0a72ef' },
@@ -40,18 +42,54 @@ const WORKFLOW_STAGES: { key: Stage; label: string; accent: string }[] = [
 ]
 
 function App() {
-  const { stage } = useTaskStore()
+  const { stage, taskId, completedStages, setStage, saveCheckpointToServer, createdOnDevice, setCreatedOnDevice, labelingRoute } = useTaskStore()
   const [showSettings, setShowSettings] = useState(false)
+  const [showTasks, setShowTasks] = useState(false)
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
+  const [gpuInfo, setGpuInfo] = useState<GpuHardwareInfo | null>(null)
   const { loadSettings } = useSettingsStore()
   const { isLoggedIn, user, logout } = useAuthStore()
+
+  const refreshHardware = async () => {
+    try {
+      const hw = await fetchGpuInfo()
+      setGpuInfo(hw)
+      if (!createdOnDevice) {
+        const tag = hw.device === 'cuda' ? `cuda:${hw.name || 'GPU'}` : hw.device
+        setCreatedOnDevice(tag)
+      }
+    } catch {
+      setGpuInfo(null)
+    }
+  }
 
   useEffect(() => {
     if (isLoggedIn) {
       loadSettings()
+      refreshHardware()
     }
   }, [isLoggedIn])
 
-  const activeIndex = WORKFLOW_STAGES.findIndex((s) => s.key === stage)
+  const handleManualSave = async () => {
+    if (!taskId) return
+    const ok = await saveCheckpointToServer()
+    setSaveFeedback(ok ? '已保存 ✓' : '保存失败')
+    setTimeout(() => setSaveFeedback(null), 2000)
+  }
+
+  // 动态精简步骤条：按当前打标路线只展示用户正在走的支路（自动打标 vs 手动种子滚雪球），隐藏无关互斥步骤
+  const manualBranchStages = new Set<Stage>(['manual_annotation', 'seed_training', 'review_auto_labels'])
+  const autoBranchStages = new Set<Stage>(['environment', 'labeling'])
+  const isManualBranch = labelingRoute === 'manual_seed' || manualBranchStages.has(stage)
+  const visibleStages = WORKFLOW_STAGES.filter((s) => {
+    if (s.key === 'offline_validation') {
+      return stage === 'offline_validation' || completedStages.includes('offline_validation')
+    }
+    if (isManualBranch && autoBranchStages.has(s.key)) return false
+    if (!isManualBranch && manualBranchStages.has(s.key)) return false
+    return true
+  })
+  const activeIndex = visibleStages.findIndex((s) => s.key === stage)
 
   // Not logged in — show login page
   if (!isLoggedIn) {
@@ -118,7 +156,64 @@ function App() {
           </div>
 
           {/* Right side */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {/* Live Hardware Badge */}
+            {gpuInfo && (
+              <button
+                onClick={refreshHardware}
+                title={gpuInfo.warning || `点击刷新算力状态 · PyTorch ${gpuInfo.torchVersion || ''}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  border: '1px solid transparent',
+                  background: gpuInfo.cudaMismatch
+                    ? 'rgba(239,68,68,0.12)'
+                    : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
+                      ? 'rgba(16,185,129,0.12)'
+                      : 'rgba(245,158,11,0.12)',
+                  color: gpuInfo.cudaMismatch
+                    ? '#dc2626'
+                    : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
+                      ? '#047857'
+                      : '#b45309',
+                }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />
+                {gpuInfo.cudaMismatch
+                  ? 'CUDA 未启用（显卡闲置）'
+                  : gpuInfo.device === 'cuda'
+                    ? `GPU: ${gpuInfo.name || 'CUDA'} (${gpuInfo.totalMemoryGB || '?'}GB)`
+                    : gpuInfo.device === 'mps'
+                      ? `MPS (${gpuInfo.totalMemoryGB || '?'}GB)`
+                      : 'CPU 模式'}
+              </button>
+            )}
+
+            {/* Save checkpoint */}
+            {taskId && (
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={handleManualSave}
+                title="保存当前任务进度到服务端，方便换电脑或下次继续"
+              >
+                {saveFeedback || '保存进度'}
+              </button>
+            )}
+
+            {/* My Tasks & Migration Drawer */}
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowTasks(true)}
+            >
+              我的任务
+            </button>
+
             {/* User badge */}
             <div
               style={{
@@ -199,16 +294,19 @@ function App() {
           }}
         >
           <nav className="workflow-nav" style={{ display: 'inline-flex', minWidth: '100%' }}>
-            {WORKFLOW_STAGES.map((s, i) => {
+            {visibleStages.map((s, i) => {
               const isActive = s.key === stage
-              const isCompleted = activeIndex > i
-              const isLast = i === WORKFLOW_STAGES.length - 1
+              const isCompleted = activeIndex > i || completedStages.includes(s.key)
+              const isLast = i === visibleStages.length - 1
+              const canJump = Boolean(taskId) && (isCompleted || isActive)
 
               return (
                 <div key={s.key} className="flex items-center">
                   <div
                     className={`workflow-step ${isActive ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
-                    style={{ fontWeight: isActive ? 600 : 400 }}
+                    style={{ fontWeight: isActive ? 600 : 400, cursor: canJump ? 'pointer' : 'default' }}
+                    onClick={() => { if (canJump && !isActive) setStage(s.key) }}
+                    title={canJump ? `切换到：${s.label}` : s.label}
                   >
                     <div
                       className="workflow-step-dot"
@@ -249,6 +347,20 @@ function App() {
       {/* ── Main Content ── */}
       <main style={{ padding: '32px 24px 64px' }}>
         <div style={{ maxWidth: 960, margin: '0 auto' }}>
+          {gpuInfo?.cudaMismatch && gpuInfo.warning && (
+            <div style={{
+              marginBottom: 20,
+              padding: '12px 16px',
+              borderRadius: 10,
+              background: 'rgba(239,68,68,0.08)',
+              border: '1px solid rgba(239,68,68,0.35)',
+              color: '#b91c1c',
+              fontSize: 13,
+              lineHeight: 1.6,
+            }}>
+              <strong>⚠️ 显卡未生效告警：</strong>{gpuInfo.warning}
+            </div>
+          )}
           <div key={stage} className="animate-fade-in">
             {stage === 'upload' && <Upload />}
             {stage === 'intent_confirm' && <IntentConfirm />}
@@ -273,6 +385,8 @@ function App() {
       {showSettings && (
         <SettingsPanel onClose={() => setShowSettings(false)} />
       )}
+      {/* ── My Tasks & Migration Drawer ── */}
+      <TaskDrawer open={showTasks} onClose={() => setShowTasks(false)} />
     </div>
   )
 }

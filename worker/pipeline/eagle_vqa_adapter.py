@@ -152,21 +152,29 @@ class EagleVqaAdapter:
         with gpu_stage("eagle_vqa_load", required_gb=REQUIRED_VRAM_GB):
             try:
                 from transformers import AutoProcessor, AutoModelForVision2Seq
-                
-                logger.info(f"正在加载 Eagle2.5 VQA: {EAGLE_VQA_MODEL_ID}")
+                from utils.model_store import get_local_hf_hub_dir, resolve_hf_repo_dir
+
+                _, eg_details = resolve_hf_repo_dir(EAGLE_VQA_MODEL_ID)
+                local_snapshot = eg_details["complete_snapshots"][0] if eg_details["installed"] else None
+                load_source = local_snapshot or EAGLE_VQA_MODEL_ID
+                load_kwargs = {"local_files_only": True} if local_snapshot else {"cache_dir": str(get_local_hf_hub_dir())}
+
+                logger.info(f"正在加载 Eagle2.5 VQA: {load_source}")
                 logger.info(f"设备: {self._device}, 精度: {self._torch_dtype}")
-                
+
                 dtype = self._get_torch_dtype()
-                
+
                 self._processor = AutoProcessor.from_pretrained(
-                    EAGLE_VQA_MODEL_ID,
+                    load_source,
                     trust_remote_code=True,
+                    **load_kwargs,
                 )
                 self._model = AutoModelForVision2Seq.from_pretrained(
-                    EAGLE_VQA_MODEL_ID,
+                    load_source,
                     torch_dtype=dtype,
                     device_map=self._device,
                     trust_remote_code=True,
+                    **load_kwargs,
                 )
                 
                 self._loaded = True

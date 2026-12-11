@@ -182,6 +182,7 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
   // Gives immediate "connecting..." feedback even before the first byte arrives.
   const [isConnecting, setIsConnecting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [suggestedOptions, setSuggestedOptions] = useState<string[]>([])
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<(() => void) | null>(null)
@@ -214,6 +215,11 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
       converged: m.metadata?.converged ?? false,
     }))
     setStreams(restored)
+    const lastAssistant = [...negotiationMessages].reverse().find((m) => m.role !== 'user')
+    const restoredOptions = (lastAssistant?.metadata as any)?.suggested_options
+    if (Array.isArray(restoredOptions) && restoredOptions.length > 0) {
+      setSuggestedOptions(restoredOptions.filter((v: unknown) => typeof v === 'string'))
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [negotiationMessages])
 
@@ -310,6 +316,7 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
         if (data.updated_config) {
           setNegotiatedConfig(data.updated_config as any)
         }
+        setSuggestedOptions(Array.isArray(data.suggested_options) ? data.suggested_options : [])
         setNegotiationConverged(data.convergence?.converged ?? false)
         setIsLoading(false)
         abortRef.current = null
@@ -578,6 +585,35 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
           gap: 8,
         }}
       >
+        {/* AI 快捷确认选项 chips（点一下即可回复，无需手打大段文字） */}
+        {suggestedOptions.length > 0 && !isLoading && !isGeneratingConfig && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {suggestedOptions.map((opt) => (
+              <button
+                key={opt}
+                onClick={() => {
+                  setSuggestedOptions([])
+                  handleSend(opt)
+                }}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(10,114,239,0.28)',
+                  background: 'rgba(10,114,239,0.06)',
+                  color: '#0a72ef',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  lineHeight: 1.3,
+                  transition: 'background 0.15s',
+                }}
+                title="点击快捷回复"
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Skip to confirm button */}
         {!negotiationConverged && streams.length > 1 && !isLoading && !isGeneratingConfig && (
           <button

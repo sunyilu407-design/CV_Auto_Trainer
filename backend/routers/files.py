@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Optional
 from models.database import get_db
 from routers.auth import require_auth, get_current_user
+from services.path_utils import get_upload_root, resolve_portable_upload_path, to_portable_upload_path
 from services.task_access import get_task_for_user
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
-UPLOAD_DIR = Path("./uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+UPLOAD_DIR = get_upload_root()
 
 
 def _safe_relative_path(raw_path: Optional[str]) -> Path:
@@ -61,9 +61,10 @@ def upload_file(
         shutil.copyfileobj(file.file, f)
 
     if subdir == "images":
-        task.image_dir = str(task_dir.resolve())
+        task.image_dir = to_portable_upload_path(task_dir, UPLOAD_DIR)
+        db.commit()
     elif subdir == "incremental_images":
-        task.incremental_image_dir = str(task_dir.resolve())
+        task.incremental_image_dir = to_portable_upload_path(task_dir, UPLOAD_DIR)
         db.commit()
 
     return {"code": 0, "msg": "ok", "data": {"path": str(file_path)}}
@@ -94,6 +95,37 @@ async def upload_video(
     with open(video_path, "wb") as f:
         shutil.copyfileobj(video.file, f)
 
+    return _process_uploaded_video(
+        task, db, task_id, video_path, frame_mode, interval_seconds, max_frames, purpose
+    )
+
+
+@router.post("/process-video")
+async def process_uploaded_video(
+    task_id: str,
+    video_name: str,
+    frame_mode: str = "interval",
+    interval_seconds: float = 1.0,
+    max_frames: int = 200,
+    purpose: str = "training",
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """对已经（例如通过分块上传）放在 videos/ 目录下的视频拆帧，行为与 /upload-video 一致。"""
+    task = get_task_for_user(db, task_id, current_user)
+    videos_dir = UPLOAD_DIR / task_id / "videos"
+    video_path = _ensure_within(videos_dir, videos_dir / _safe_filename(video_name))
+    if not video_path.is_file():
+        raise HTTPException(status_code=404, detail="video not found")
+    return _process_uploaded_video(
+        task, db, task_id, video_path, frame_mode, interval_seconds, max_frames, purpose
+    )
+
+
+def _process_uploaded_video(
+    task, db, task_id: str, video_path: Path,
+    frame_mode: str, interval_seconds: float, max_frames: int, purpose: str,
+):
     from services.video_processor import extract_frames, extract_frames_for_vlm, get_video_info
 
     video_info = get_video_info(str(video_path))
@@ -121,7 +153,7 @@ async def upload_video(
     )
 
     if purpose == "training":
-        task.image_dir = str(frames_dir.resolve())
+        task.image_dir = to_portable_upload_path(frames_dir, UPLOAD_DIR)
         db.commit()
 
     return {
@@ -133,6 +165,23 @@ async def upload_video(
             "frames_dir": str(frames_dir),
         },
     }
+
+
+@router.post("/{task_id}/import-annotations")
+def import_annotations_endpoint(
+    task_id: str,
+    subdir: str = "images",
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """把上传到任务图片目录的 COCO json / Pascal VOC xml 转成 YOLO .txt，并写入 classes.txt。"""
+    get_task_for_user(db, task_id, current_user)
+    directory = _ensure_within(UPLOAD_DIR / task_id, UPLOAD_DIR / task_id / _safe_relative_path(subdir))
+    if not directory.is_dir():
+        raise HTTPException(status_code=404, detail="directory not found")
+    from services.annotation_import import import_annotations
+
+    return {"code": 0, "msg": "ok", "data": import_annotations(directory)}
 
 
 @router.get("/{task_id}/check-annotations")
@@ -207,11 +256,15 @@ def check_existing_annotations(
             pass
 
     detected_classes = sorted(class_sets)
+    from services.annotation_import import read_class_names
+
+    class_names = read_class_names(img_dir)
 
     return {
         "code": 0, "msg": "ok",
         "data": {
             "has_annotations": annotated_images > 0,
+            "class_names": class_names,
             "total_images": len(image_paths),
             "annotated_images": annotated_images,
             "total_boxes": total_boxes,
@@ -233,10 +286,10 @@ def list_artifacts(task_id: str, current_user: dict = Depends(require_auth), db:
     seen = set()
 
     for name, raw_path in (task.artifact_paths or {}).items():
-        if not raw_path:
+        if not isinstance(raw_path, str) or not raw_path or name.startswith("__"):
             continue
-        path = Path(raw_path)
-        if not path.exists():
+        path = resolve_portable_upload_path(raw_path, UPLOAD_DIR, task_id=task_id)
+        if not path or not path.is_file():
             continue
         normalized_name = name or path.name
         if normalized_name in seen:
@@ -266,9 +319,11 @@ def download_artifact(task_id: str, filename: str, current_user: dict = Depends(
     task = get_task_for_user(db, task_id, current_user)
 
     if task.artifact_paths and filename in task.artifact_paths:
-        artifact_path = Path(task.artifact_paths[filename])
-        if artifact_path.exists():
-            return FileResponse(path=artifact_path, filename=filename)
+        raw_path = task.artifact_paths[filename]
+        if isinstance(raw_path, str) and raw_path:
+            artifact_path = resolve_portable_upload_path(raw_path, UPLOAD_DIR, task_id=task_id)
+            if artifact_path and artifact_path.is_file():
+                return FileResponse(path=artifact_path, filename=filename)
 
     artifacts_dir = Path("./artifacts") / task_id
     file_path = _ensure_within(artifacts_dir, artifacts_dir / _safe_filename(filename))

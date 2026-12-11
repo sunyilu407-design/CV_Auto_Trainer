@@ -1,0 +1,35 @@
+# 全容器 GPU 叠加配置（需宿主机已安装 NVIDIA Container Toolkit）
+# 启动命令：docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  backend:
+    depends_on:
+      db:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    environment:
+      CV_AUTO_TRAINER_WORKER_URL: http://worker:7860
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    restart: unless-stopped
+    environment:
+      CV_AUTO_TRAINER_BACKEND_URL: http://backend:8000
+      CV_AUTO_TRAINER_UPLOAD_ROOT: /app/backend/uploads
+      CV_AUTO_TRAINER_MODELS_DIR: /app/models
+      CV_AUTO_TRAINER_WORKER_AUTO_PREPARE: ${CV_AUTO_TRAINER_WORKER_AUTO_PREPARE:-off}
+      CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET: ${CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET:-worker-secret-change-me}
+      HF_ENDPOINT: ${HF_ENDPOINT:-}
+      HF_HUB_DISABLE_XET: "1"
+    volumes:
+      - ./backend/uploads:/app/backend/uploads
+      - ./models:/app/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

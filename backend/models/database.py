@@ -5,7 +5,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from models.db import Base
 
-DATABASE_URL = os.getenv("CV_AUTO_TRAINER_DB_URL", "sqlite:///cv_auto_trainer.db")
+def _default_db_url() -> str:
+    ws = os.getenv("CV_AUTO_TRAINER_WORKSPACE_DIR", "").strip()
+    if ws:
+        from pathlib import Path
+        ws_dir = Path(ws).expanduser().resolve()
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{(ws_dir / 'cv_auto_trainer.db').as_posix()}"
+    return "sqlite:///cv_auto_trainer.db"
+
+
+DATABASE_URL = os.getenv("CV_AUTO_TRAINER_DB_URL", _default_db_url())
 ENGINE_CONNECT_ARGS = (
     {"check_same_thread": False, "timeout": 30}
     if DATABASE_URL.startswith("sqlite") else {}
@@ -71,6 +81,10 @@ def _ensure_task_columns():
         "artifact_paths": "ALTER TABLE tasks ADD COLUMN artifact_paths JSON",
         "error_message": "ALTER TABLE tasks ADD COLUMN error_message TEXT",
         "incremental_image_dir": "ALTER TABLE tasks ADD COLUMN incremental_image_dir VARCHAR",
+        "current_stage": "ALTER TABLE tasks ADD COLUMN current_stage VARCHAR DEFAULT 'upload'",
+        "completed_stages": "ALTER TABLE tasks ADD COLUMN completed_stages JSON",
+        "workflow_state": "ALTER TABLE tasks ADD COLUMN workflow_state JSON",
+        "created_on_device": "ALTER TABLE tasks ADD COLUMN created_on_device VARCHAR",
     }
     _ensure_table_columns("tasks", required_columns)
 
@@ -90,6 +104,7 @@ def _ensure_user_columns():
             "reasoning_base_url": "ALTER TABLE user_settings ADD COLUMN reasoning_base_url VARCHAR DEFAULT 'https://api.deepseek.com/v1'",
             "reasoning_api_key_encrypted": "ALTER TABLE user_settings ADD COLUMN reasoning_api_key_encrypted VARCHAR",
             "reasoning_model": "ALTER TABLE user_settings ADD COLUMN reasoning_model VARCHAR DEFAULT 'deepseek-reasoner'",
+            "sam2_seg_enabled": "ALTER TABLE user_settings ADD COLUMN sam2_seg_enabled BOOLEAN DEFAULT 0",
         },
     )
 

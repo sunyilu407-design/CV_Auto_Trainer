@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, Header, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from models.database import get_db
@@ -14,6 +14,7 @@ from services.task_access import get_task_for_user
 from services.train_dispatcher import TrainDispatcher, TrainMode
 from services.multi_model_orchestrator import MultiModelTrainingOrchestrator, LocalMultiModelNotSupported
 from services.dataset_packer import prepare_full_dataset, compute_quality_report
+from services.path_utils import get_upload_root, resolve_portable_upload_path, to_portable_artifacts, to_portable_upload_path
 from services.video_inference import annotate_video_frames
 import threading
 
@@ -21,21 +22,20 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
-# 相对路径基准：项目根目录（backend/ 的上一级）
-_PROJECT_ROOT = Path(__file__).parent.parent.resolve()
+# 相对路径基准：项目根目录（routers/ → backend/ → 项目根，需要三层 parent）
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _resolve_frontend_path(path: str) -> Path:
     """
-    将前端传来的路径解析为绝对路径。
-    前端页面运行在 frontend/ 目录，发送的路径如 '../backend/uploads/...'
-    需要转换为项目根目录下的正确路径。
+    将前端传来的路径解析为绝对路径，支持 CV_AUTO_TRAINER_WORKSPACE_DIR 共享目录。
     """
     p = Path(path)
     if p.is_absolute():
         return p
-    # 去掉 '../backend/' 前缀（如 '../backend/uploads/...' -> 'backend/uploads/...'）
-    parts = p.parts  # e.g. ('..', 'backend', 'uploads', 'task123', ...)
+    parts = p.parts
+    if len(parts) >= 4 and parts[0] == ".." and parts[1] == "backend" and parts[2] == "uploads":
+        return (get_upload_root().joinpath(*parts[3:])).resolve()
     if len(parts) >= 3 and parts[0] == ".." and parts[1] == "backend":
         resolved = _PROJECT_ROOT.joinpath(*parts[1:])
     else:
@@ -263,10 +263,12 @@ async def video_inference(
         tmp_path = tmp.name
 
     try:
-        weights_p = Path(f"../backend/uploads/{task_id}/local_training_output/exp/weights/best.pt")
-        if not weights_p.exists():
-            weights_p = Path(f"backend/uploads/{task_id}/local_training_output/exp/weights/best.pt")
-        if not weights_p.exists():
+        from services.model_retention import resolve_retained_weight
+        from services.pipeline_compiler import compile_algorithm_pipeline
+
+        weights_p = resolve_retained_weight(task)
+
+        if weights_p is None or not weights_p.exists():
             raise HTTPException(status_code=400, detail="权重文件不存在，请确认训练已完成")
 
         vlm_result = task.vlm_result or {}
@@ -280,6 +282,14 @@ async def video_inference(
             else:
                 class_names.append(str(c))
 
+        # 优先使用任务已编译的 pipeline_config，若无则现场从 algorithm_plan 编译
+        active_pipeline = task.pipeline_config
+        if not active_pipeline and task.algorithm_plan:
+            try:
+                active_pipeline = compile_algorithm_pipeline(task.algorithm_plan)
+            except Exception:
+                active_pipeline = None
+
         frames = annotate_video_frames(
             video_path=tmp_path,
             weights_path=str(weights_p),
@@ -287,13 +297,26 @@ async def video_inference(
             iou=0.45,
             max_frames=30,
             class_names=class_names or None,
+            pipeline_config=active_pipeline,
         )
+        all_events = []
+        for idx, f in enumerate(frames):
+            for ev in f.get("events") or []:
+                all_events.append({
+                    **ev,
+                    "sample_frame_idx": idx,
+                    "video_frame_idx": f.get("frame_idx"),
+                    "timestamp_ms": f.get("timestamp_ms"),
+                })
+
         return {
             "code": 0,
             "msg": "ok",
             "data": {
                 "total_frames": len(frames),
                 "frames": frames,
+                "events": all_events,
+                "rules_active": bool(active_pipeline and active_pipeline.get("rules")),
             },
         }
     finally:
@@ -325,7 +348,7 @@ class WorkerCallbackRequest(BaseModel):
 @router.post("/worker-callback")
 def worker_training_callback(
     payload: WorkerCallbackRequest,
-    x_worker_secret: str | None = None,
+    x_worker_secret: str | None = Header(None, alias="X-Worker-Secret"),
     db: Session = Depends(get_db),
 ):
     """
@@ -351,7 +374,7 @@ def worker_training_callback(
         if payload.status == "complete":
             task.training_state = "done"
             task.training_finished_at = datetime.now(timezone.utc)
-            task.artifact_paths = payload.artifacts
+            task.artifact_paths = to_portable_artifacts(payload.artifacts)
             task.training_progress = {
                 "done": True,
                 "current_epoch": payload.metrics.get("current_epoch", 0),
@@ -361,6 +384,14 @@ def worker_training_callback(
             best_map = payload.metrics.get("current_map", 0.0)
             task.best_map50 = float(best_map) if best_map else None
             task.status = "done"
+            # 自动永久留存训练完成的 best.pt 到 model_archive/，防止导出丢失
+            try:
+                from services.model_retention import retain_trained_model
+                best_src = (payload.artifacts or {}).get("best.pt") or (task.artifact_paths or {}).get("best.pt")
+                if best_src:
+                    retain_trained_model(task, best_src, metrics=payload.metrics, note="训练完成自动留存")
+            except Exception as exc:
+                logger.warning("Auto retain_trained_model on callback failed (non-fatal): %s", exc)
         else:
             task.training_state = "error"
             task.training_finished_at = datetime.now(timezone.utc)
@@ -482,8 +513,10 @@ def prepare_dataset(
     """
     task = get_task_for_user(db, payload.task_id, current_user)
 
-    base_dir = Path(task.image_dir).parent if task.image_dir else None
-    if not base_dir or not base_dir.exists():
+    upload_root = get_upload_root()
+    resolved_image_dir = resolve_portable_upload_path(task.image_dir, upload_root, task_id=task.id)
+    base_dir = resolved_image_dir.parent if resolved_image_dir else (upload_root / task.id)
+    if not base_dir.exists():
         raise HTTPException(
             status_code=400,
             detail=(
@@ -532,8 +565,17 @@ def prepare_dataset(
         seed=payload.seed,
     )
 
-    task.dataset_dir = result["dataset_root"]
-    task.label_dir = str(Path(result["dataset_root"]) / "labels")
+    if sum(result["split_stats"].values()) == 0:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"数据集为空：在 {labeled_images_dir}（{_img_count} 个文件）和 {labels_dir}（{_lbl_count} 个标注）中"
+                "没有找到成对的图片与标注。请确认打标已完成且有有效标注框。"
+            ),
+        )
+
+    task.dataset_dir = to_portable_upload_path(result["dataset_root"], upload_root)
+    task.label_dir = to_portable_upload_path(Path(result["dataset_root"]) / "labels", upload_root)
     task.total_image_count = sum(result["split_stats"].values())
     task.train_split_count = result["split_stats"].get("train", 0)
     task.val_split_count = result["split_stats"].get("val", 0)
@@ -1000,12 +1042,13 @@ def get_training_report(
                    "F1_curve.png", "P_curve.png", "R_curve.png", "PR_curve.png"]
     images_b64: list[str] = []
     found_charts: list[str] = []
+    upload_root = get_upload_root()
     for name in chart_names:
         path_str = artifacts.get(name)
-        if not path_str:
+        if not path_str or not isinstance(path_str, str):
             continue
-        p = Path(path_str)
-        if p.exists() and p.is_file():
+        p = resolve_portable_upload_path(path_str, upload_root, task_id=task_id)
+        if p and p.exists() and p.is_file():
             try:
                 images_b64.append(base64.b64encode(p.read_bytes()).decode("ascii"))
                 found_charts.append(name)
@@ -1124,9 +1167,12 @@ def start_incremental_training(
         get_latest_version,
     )
 
+    from services.path_utils import get_upload_root
+    from services.model_retention import resolve_retained_weight
+
     task = get_task_for_user(db, task_id, current_user)
 
-    upload_root = Path("./uploads")
+    upload_root = get_upload_root()
     task_dir = upload_root / task_id
 
     # New images uploaded via standard upload endpoint to incremental_images/
@@ -1136,15 +1182,18 @@ def start_incremental_training(
     if not new_image_dir.exists() or not any(new_image_dir.iterdir()):
         raise HTTPException(status_code=400, detail="未找到新增图片，请先上传增量数据")
 
-    # Find base model
+    # Find base model (优先从历史版本 -> 永久留存归档 -> 默认输出路径查找)
     base_model_path = get_latest_model_path(str(task_dir))
     if not base_model_path:
-        # Fallback: check default training output
-        fallback = task_dir / "local_training_output" / "exp" / "weights" / "best.pt"
-        if fallback.exists():
-            base_model_path = str(fallback)
+        retained = resolve_retained_weight(task)
+        if retained and retained.exists():
+            base_model_path = str(retained)
         else:
-            raise HTTPException(status_code=400, detail="未找到已训练的模型，请先完成首次训练")
+            fallback = task_dir / "local_training_output" / "exp" / "weights" / "best.pt"
+            if fallback.exists():
+                base_model_path = str(fallback)
+            else:
+                raise HTTPException(status_code=400, detail="未找到已训练的模型，请先完成首次训练")
 
     # Merge data
     merge_result = merge_incremental_data(
@@ -1237,27 +1286,26 @@ def archive_training_version_endpoint(
     import sys
     sys.path.insert(0, str(_PROJECT_ROOT / "worker"))
 
+    from services.path_utils import get_upload_root
+    from services.model_retention import resolve_retained_weight, retain_trained_model
     from utils.incremental_merger import archive_training_version, get_latest_version
 
     task = get_task_for_user(db, task_id, current_user)
 
-    upload_root = Path("./uploads")
+    upload_root = get_upload_root()
     task_dir = upload_root / task_id
 
-    # Find best.pt
-    best_pt = task_dir / "local_training_output" / "exp" / "weights" / "best.pt"
-    if not best_pt.exists():
-        best_pt = task_dir / "seed_training_output" / "exp" / "weights" / "best.pt"
-    if not best_pt.exists():
+    # Find best.pt（支持本地、云端 artifact_paths 与永久留存归档）
+    best_pt = resolve_retained_weight(task)
+    if not best_pt or not best_pt.exists():
         raise HTTPException(status_code=400, detail="未找到训练权重文件")
 
     # Find data.yaml
     data_yaml = task_dir / "incremental_dataset" / "data.yaml"
     if not data_yaml.exists():
-        data_yaml = task_dir / "seed_dataset" / "data.yaml"
-    if not data_yaml.exists():
-        # Look in augmented dataset
         for candidate in [
+            task_dir / "dataset" / "data.yaml",
+            task_dir / "seed_dataset" / "data.yaml",
             task_dir / "augmented_dataset" / "data.yaml",
             task_dir / "final_dataset" / "data.yaml",
         ]:
@@ -1288,8 +1336,16 @@ def archive_training_version_endpoint(
         data_yaml_path=str(data_yaml),
         stats=stats,
     )
+    retained_rec = retain_trained_model(
+        task,
+        best_pt,
+        metrics={"current_map": task.best_map50 or progress.get("current_map")},
+        data_yaml_path=data_yaml if data_yaml.exists() else None,
+        note=f"版本 v{next_version} 归档",
+    )
+    db.commit()
 
     return {
         "code": 0, "msg": "ok",
-        "data": {"version": next_version, "archive_path": archive_path},
+        "data": {"version": next_version, "archive_path": archive_path, "retained": retained_rec},
     }

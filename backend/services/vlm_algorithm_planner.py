@@ -24,6 +24,7 @@ from services.reasoning_adapter import (
     get_reasoning_adapter,
     normalize_categories,
 )
+from services.rule_operators import build_operator_prompt_block, describe_rule_zh
 
 logger = logging.getLogger(__name__)
 
@@ -195,34 +196,61 @@ def _build_system_prompt(
     device_tier: str,
     device_description: str,
 ) -> str:
-    return f"""你是一位专业的计算机视觉算法架构师。你的任务是根据用户提供的图片/视频和需求描述，设计一个完整的视觉算法方案。
+    operator_block = build_operator_prompt_block()
+    return f"""你是一位经验丰富的工业与油库计算机视觉算法架构师。你的任务是根据用户提供的图片/视频、需求描述和需求确认结论，设计一个「看得懂、可编译、直接能跑」的完整视觉算法方案（视觉模型 + 区域/拌线 + 规则/代码引擎）。
 
 ## 你的职责
-1. 分析用户的图片/视频内容和业务需求
-2. 从可选模型目录中选择最适合的模型组合
-3. 设计完整的算法 pipeline（可能包含多个模型）
-4. 所有技术决策由你自动完成，用户没有任何计算机知识
+1. 把业务需求清晰拆成两层：
+   - **视觉模型层（targets）**：只放画面中具体可框选的物理实体（禁止放“违规”“缺少三角木”“插错仓位”这种抽象事件！）
+   - **规则/代码层（rules + regions + lines）**：用系统真实支持的规则算子，实现区域限制、停稳判定、空间配对、前后两侧检查、数量统计、安全距离、OCR 编号比对、防抖与告警冷却。
+2. 从可选模型目录中选择最适合且系统真实支持训练的模型组合（仅选列表中的 Ultralytics YOLO/RT-DETR 或内置 EasyOCR）。
+3. 用大白话输出 `implementation_steps_zh`（4 步实现蓝图），让不懂技术的业务负责人一眼看懂整个算法如何落地。
 
 ## 用户部署设备信息
 - 设备等级: {device_tier}
 - 设备描述: {device_description}
-- **请根据设备算力选择合适大小的模型，边缘设备必须选轻量模型**
+- **请根据设备算力选择合适大小的模型，边缘设备/CPU 必须选轻量模型**
 
-## 可选预训练模型目录
+## 可选预训练模型目录（仅可从下列模型选择）
 {model_catalog}
 
 ## 已训练可复用的模型
 {cached_models_info}
 如果列表中有模型完全覆盖当前需求的类别且精度达标，请直接引用该缓存模型，将其 requires_training 设为 false，避免重复训练。
 
+{operator_block}
+
+## 油库与工业高频场景设计范例（重点参考！）
+
+### 范例 1：油库发油仓位识别（加油枪是否正常插入对应仓口）
+- `targets`: `fuel_nozzle`(加油枪/鹤管) + `tank_compartment`(油罐车仓口)
+- `regions`: 可按发油台/仓位划定 `compartment_zone_1` 等区域（支持多边形 points）
+- `rules`:
+  - `co_occurrence_absence` (`target_class="fuel_nozzle"`, `required_class="tank_compartment"`, `spatial_relation="overlap"`, `trigger_when="present"`, `duration_seconds=2`, `min_consecutive_frames=2`) → `nozzle_inserted_confirmed`（正常插枪确认）
+  - `co_occurrence_absence` (`target_class="fuel_nozzle"`, `required_class="tank_compartment"`, `spatial_relation="overlap"`, `trigger_when="absent"`, `duration_seconds=3`, `cooldown_seconds=30`) → `nozzle_not_inserted_alert`（未插到位/脱枪告警）
+  - 如需核对仓位编号，追加 `role="ocr"` 步骤（`recommended_model_id="easyocr"`）与 `ocr_or_code_match` 规则。
+
+### 范例 2：油库三角木识别（车辆停稳后轮胎前后是否放置三角木）
+- `targets`: `tire`(油罐车轮胎) + `wheel_chock`(三角木)
+- `rules`:
+  - `co_occurrence_absence` (`target_class="tire"`, `required_class="wheel_chock"`, `spatial_relation="flanking_both_sides"`, `trigger_when="absent"`, `min_count=2`, `max_distance_norm=0.25`, `require_stationary=true`, `stationary_seconds=3`, `duration_seconds=3`, `cooldown_seconds=30`, `min_consecutive_frames=2`) → `missing_wheel_chock`（车辆停稳后轮胎前后缺少三角木告警）
+
+## 必须输出的顶层 JSON 字段
+- `summary` / `summary_zh`: 英文/中文一句话总结
+- `scenario_type` / `difficulty_level` / `confidence`
+- `implementation_steps_zh`: 长度为 4 的数组 `[{{"step":"1","title":"视觉模型检测","detail":"..."}},{{"step":"2","title":"区域/拌线定位","detail":"..."}},{{"step":"3","title":"规则与代码计算","detail":"..."}},{{"step":"4","title":"防抖与告警输出","detail":"..."}}]`
+- `targets`: 检测实体列表（含 class_name, display_name_zh, prompt, negative_prompt, purpose）
+- `regions`: ROI 区域列表（含 region_id, name, label, purpose_zh，可选 bbox_xywhn 或多边形 points）
+- `lines`: 虚拟拌线列表（如使用 `line_crossing` 时必填，含 line_id, name, points: `[[x1,y1],[x2,y2]]`）
+- `rules`: **核心规则数组**，每条规则的 `rule_type` 必须严格来自上述 11 种算子，包含 `rule_id`, `rule_type`, `event_code`, `name`, `description_zh` 及对应参数与 `min_consecutive_frames`/`cooldown_seconds`
+- `events` & `temporal_constraints`: 为兼容旧客户端保留同步摘要
+- `model_pipeline` & `training_strategy` & `capabilities` & `negotiation_summary`
+
 ## 设计原则
-1. **模型选择**：优先选择与设备匹配的模型，精度和速度需要平衡
-2. **多模型组合**：复杂场景可以设计多步骤 pipeline（如先检测再分类、先检测再匹配）
-3. **训练优先级**：如需多个模型训练，按重要性排序，priority=1 最先训练
-4. **训练模式**：根据数据量和模型大小建议 local/cloud_ssh/cloud_autodl
-5. **复用优先**：如果已有训练好的模型可用，直接引用，不要重复训练
-6. **用户描述**：negotiation_summary.user_facing_description_zh 要通俗易懂，不能出现技术术语
-7. **文字识别（OCR）**：如果场景需要从图像中识别文字（如油品名称、车牌、编号等），必须设计一个 role="ocr" 的 pipeline 步骤，recommended_model_id 固定为 "easyocr"，requires_training 必须为 false。OCR 步骤通常接在检测步骤之后，对检测框裁剪区域进行文字识别。
+1. **模型选择**：只选上面可选目录中存在的模型；精度和速度平衡。
+2. **规则必须真实可编译**：严禁编造不在 11 种算子里的 `rule_type`；复杂自定义计算一律用 `custom_python_rule` 写出 `def evaluate_custom(tracks, regions, frame_meta):` 沙箱函数。
+3. **文字识别（OCR）**：凡涉及车牌、仓位号、油品编码、读数，添加 `role="ocr"`（`recommended_model_id="easyocr"`, `requires_training=false`）并配 `ocr_or_code_match` 规则。
+4. **用户描述接地气**：`summary_zh`、`implementation_steps_zh`、`rules[*].description_zh` 和 `negotiation_summary.user_facing_description_zh` 必须用中文大白话，不要堆砌技术术语。
 
 ## 输出格式
 请严格按照 JSON 格式输出，不要包含任何额外文本。"""
@@ -345,6 +373,9 @@ def build_vlm_algorithm_plan(
     if "negotiation_summary" not in plan or not plan["negotiation_summary"]:
         plan["negotiation_summary"] = _build_fallback_negotiation(plan, user_description)
 
+    # 补充 4 步大白话实现蓝图与规则中文说明
+    plan = _ensure_blueprint_fields(plan)
+
     # 确保兼容旧字段
     plan.setdefault("runtime_modes", ["offline", "stream"])
     plan.setdefault("training_requirements", {
@@ -404,12 +435,18 @@ def revise_vlm_algorithm_plan(
         device_description=device_description,
     )
 
-    # 构建修订 prompt：包含当前方案摘要 + 历史对话 + 本轮反馈
+    # 构建修订 prompt：包含当前方案完整摘要（含区域/拌线/规则）+ 历史对话 + 本轮反馈
     existing_summary = json.dumps(
         {
             "summary": existing_plan.get("summary_zh") or existing_plan.get("summary", ""),
             "scenario_type": existing_plan.get("scenario_type"),
             "difficulty_level": existing_plan.get("difficulty_level"),
+            "implementation_steps_zh": existing_plan.get("implementation_steps_zh", []),
+            "targets": existing_plan.get("targets", []),
+            "regions": existing_plan.get("regions", []),
+            "lines": existing_plan.get("lines", []),
+            "rules": existing_plan.get("rules", []),
+            "events": existing_plan.get("events", []),
             "model_pipeline": [
                 {
                     "role": step.get("role"),
@@ -420,7 +457,6 @@ def revise_vlm_algorithm_plan(
                 for step in existing_plan.get("model_pipeline", [])
             ],
             "training_strategy": existing_plan.get("training_strategy", {}),
-            "targets": existing_plan.get("targets", []),
         },
         ensure_ascii=False,
         indent=2,
@@ -470,8 +506,45 @@ def revise_vlm_algorithm_plan(
     plan = _apply_cached_models(plan, registry)
     if "negotiation_summary" not in plan or not plan["negotiation_summary"]:
         plan["negotiation_summary"] = _build_fallback_negotiation(plan, user_feedback)
+    plan = _ensure_blueprint_fields(plan)
     plan.setdefault("runtime_modes", existing_plan.get("runtime_modes", ["offline", "stream"]))
     plan.setdefault("training_requirements", existing_plan.get("training_requirements", {}))
+    return plan
+
+
+def _ensure_blueprint_fields(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """确保方案始终包含结构化 rules、lines 和 4 步大白话实现蓝图 implementation_steps_zh。"""
+    from services.pipeline_compiler import compile_algorithm_pipeline
+    from services.algorithm_planner import _build_implementation_steps_zh
+
+    compiled = compile_algorithm_pipeline(plan)
+    if not plan.get("rules") and compiled.get("rules"):
+        plan["rules"] = compiled["rules"]
+    plan.setdefault("lines", compiled.get("lines", []))
+
+    regions_by_id = {r.get("region_id"): r for r in plan.get("regions", []) if r.get("region_id")}
+    lines_by_id = {ln.get("line_id"): ln for ln in plan.get("lines", []) if ln.get("line_id")}
+    target_labels = {
+        t.get("class_name"): t.get("display_name_zh") or t.get("class_name")
+        for t in plan.get("targets", [])
+        if t.get("class_name")
+    }
+    for rule in plan.get("rules", []):
+        if not rule.get("description_zh"):
+            rule["description_zh"] = describe_rule_zh(
+                rule,
+                regions_by_id=regions_by_id,
+                lines_by_id=lines_by_id,
+                target_labels=target_labels,
+            )
+
+    if not plan.get("implementation_steps_zh"):
+        plan["implementation_steps_zh"] = _build_implementation_steps_zh(
+            plan.get("targets", []),
+            plan.get("regions", []),
+            plan.get("lines", []),
+            plan.get("rules", []),
+        )
     return plan
 
 

@@ -56,6 +56,9 @@ def get_settings_api(current_user: dict = Depends(require_auth), db: Session = D
             "default_delete_original": settings.default_delete_original,
             "default_gpu_type": settings.default_gpu_type,
             "default_train_mode": settings.default_train_mode,
+            "detection_engine": settings.detection_engine or "auto",
+            "vqa_engine": settings.vqa_engine or "auto",
+            "sam2_seg_enabled": bool(getattr(settings, "sam2_seg_enabled", False)),
         },
     }
 
@@ -87,6 +90,9 @@ class SettingsUpdateRequest(BaseModel):
     default_delete_original: Optional[bool] = None
     default_gpu_type: Optional[str] = None
     default_train_mode: Optional[str] = None
+    detection_engine: Optional[str] = None
+    vqa_engine: Optional[str] = None
+    sam2_seg_enabled: Optional[bool] = None
 
 
 @router.put("")

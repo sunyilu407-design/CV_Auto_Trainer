@@ -1,12 +1,15 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type {
-  AlgorithmPlanDraft as ApiAlgorithmPlanDraft,
-  AlgorithmPlanEvent as ApiAlgorithmPlanEvent,
-  AlgorithmPlanRegion as ApiAlgorithmPlanRegion,
-  AlgorithmPlanTarget as ApiAlgorithmPlanTarget,
-  AlgorithmPlanTemporalConstraint as ApiAlgorithmPlanTemporalConstraint,
-  TrainingRecommendation,
+import {
+  taskApi,
+  type AlgorithmPlanDraft as ApiAlgorithmPlanDraft,
+  type AlgorithmPlanEvent as ApiAlgorithmPlanEvent,
+  type AlgorithmPlanRecord as ApiAlgorithmPlanRecord,
+  type AlgorithmPlanRegion as ApiAlgorithmPlanRegion,
+  type AlgorithmPlanTarget as ApiAlgorithmPlanTarget,
+  type AlgorithmPlanTemporalConstraint as ApiAlgorithmPlanTemporalConstraint,
+  type SystemPresetRecommendation,
+  type TaskCheckpoint,
 } from '../api/backend'
 
 export type Stage =
@@ -32,57 +35,12 @@ export type AlgorithmPlanTemporalConstraint = ApiAlgorithmPlanTemporalConstraint
 export type AlgorithmPlanEvent = ApiAlgorithmPlanEvent
 export type AlgorithmPlanDraft = ApiAlgorithmPlanDraft
 
-export interface StoredAlgorithmPlan {
-  task_id: string
-  status: string
-  algorithm_plan: AlgorithmPlanDraft
+export interface StoredAlgorithmPlan extends ApiAlgorithmPlanRecord {
   offline_evaluation?: {
     validation_passed?: boolean
     confidence?: number
     analysis_zh?: string
     suggestions_zh?: string[]
-  }
-  pipeline_config?: {
-    version: string
-    metadata: {
-      summary: string
-      scenario_type: string
-      confidence?: number | null
-    }
-    inputs: {
-      runtime_modes: string[]
-    }
-    detectors: Array<{
-      detector_id: string
-      detector_type: string
-      target_classes: string[]
-    }>
-    trackers: Array<{
-      tracker_id: string
-      tracker_type: string
-      source_detector_id: string
-    }>
-    regions: AlgorithmPlanRegion[]
-    temporal_windows: AlgorithmPlanTemporalConstraint[]
-    rules: Array<{
-      rule_id: string
-      rule_type: string
-      event_code: string
-      target_class: string
-      region_id: string
-      duration_seconds: number
-    }>
-    outputs: Array<{
-      output_id: string
-      type: string
-      event_codes: string[]
-    }>
-    packaging: {
-      format: string
-      entrypoint: string
-      config_path: string
-    }
-    training_recommendation: TrainingRecommendation
   }
 }
 
@@ -214,6 +172,7 @@ export interface TrainConfig {
   model: string
   epochs: number
   imgsz: number
+  batch?: number
   lr0: number
   patience: number
   conf: number
@@ -304,6 +263,8 @@ export interface TaskState {
   taskId: string | null
   taskName: string
   stage: Stage
+  completedStages: Stage[]
+  createdOnDevice: string | null
 
   // 阶段一
   sampleImages: File[]
@@ -340,6 +301,9 @@ export interface TaskState {
   // 阶段二
   skipLabeling: boolean
   skipQualityCheck: boolean
+  appliedPreset: SystemPresetRecommendation | null
+  presetMode: 'recommended' | 'custom'
+  labelingRoute: 'auto' | 'manual_seed'
   labelingImageDir: string | null
   labelingProgress: {
     current: number
@@ -371,6 +335,9 @@ export interface TaskState {
   setQualityReport: (report: DataQualityReport | null) => void
   setPreviewResults: (results: PreviewResult[]) => void
   setStage: (stage: Stage) => void
+  setCreatedOnDevice: (device: string | null) => void
+  saveCheckpointToServer: () => Promise<boolean>
+  hydrateFromCheckpoint: (cp: TaskCheckpoint) => void
   setTaskMeta: (taskId: string, taskName: string) => void
   setSampleImages: (images: File[]) => void
   setDatasetImages: (images: File[]) => void
@@ -388,6 +355,9 @@ export interface TaskState {
   addVLMClass: (cls: VLMClass) => void
   setSkipLabeling: (skip: boolean) => void
   setSkipQualityCheck: (skip: boolean) => void
+  setAppliedPreset: (preset: SystemPresetRecommendation | null) => void
+  setPresetMode: (mode: 'recommended' | 'custom') => void
+  setLabelingRoute: (route: 'auto' | 'manual_seed') => void
   setLabelingImageDir: (dir: string | null) => void
   setAugConfig: (config: Partial<AugmentConfig>) => void
   setWasAugmented: (value: boolean) => void
@@ -465,10 +435,12 @@ const defaultTrainConfig: TrainConfig = {
 
 export const useTaskStore = create<TaskState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
   taskId: null,
   taskName: '',
   stage: 'upload',
+  completedStages: [],
+  createdOnDevice: null,
 
   sampleImages: [],
   datasetImages: [],
@@ -498,6 +470,9 @@ export const useTaskStore = create<TaskState>()(
 
   skipLabeling: false,
   skipQualityCheck: true,
+  appliedPreset: null,
+  presetMode: 'recommended',
+  labelingRoute: 'auto',
   labelingImageDir: null,
 
   labelingProgress: { current: 0, total: 0, phase: 'detection' },
@@ -518,7 +493,158 @@ export const useTaskStore = create<TaskState>()(
   algorithmPlan: null,
   previewResults: [],
 
-  setStage: (stage) => set({ stage }),
+  setStage: (stage) => {
+    set((state) => {
+      const nextCompleted = state.completedStages.includes(state.stage)
+        ? state.completedStages
+        : [...state.completedStages, state.stage]
+      return { stage, completedStages: nextCompleted }
+    })
+    // 切换节点时静默把进度同步到后端数据库，确保换浏览器/换机器可无缝续跑
+    const { taskId, saveCheckpointToServer } = get()
+    if (taskId) {
+      saveCheckpointToServer().catch(() => {})
+    }
+  },
+
+  setCreatedOnDevice: (device) => set({ createdOnDevice: device }),
+
+  saveCheckpointToServer: async () => {
+    const s = get()
+    if (!s.taskId) return false
+    try {
+      await taskApi.saveCheckpoint(s.taskId, {
+        name: s.taskName || undefined,
+        current_stage: s.stage,
+        completed_stages: Array.from(new Set([...s.completedStages, s.stage])),
+        created_on_device: s.createdOnDevice || undefined,
+        vlm_result: s.vlmResult ?? undefined,
+        augment_config: s.augConfig as unknown as Record<string, unknown>,
+        train_config: s.trainConfig as unknown as Record<string, unknown>,
+        raw_image_count: s.datasetImages.length || undefined,
+        labeled_image_count: s.labeledImageCount || undefined,
+        workflow_state: {
+          userDescription: s.userDescription,
+          deviceProfileId: s.deviceProfileId,
+          sampleImageBoxes: s.sampleImageBoxes,
+          algorithmRegionBoxes: s.algorithmRegionBoxes,
+          skipLabeling: s.skipLabeling,
+          skipQualityCheck: s.skipQualityCheck,
+          presetMode: s.presetMode,
+          labelingRoute: s.labelingRoute,
+          labelingImageDir: s.labelingImageDir,
+          wasAugmented: s.wasAugmented,
+          totalImageCount: s.totalImageCount,
+          augmentationGenerated: s.augmentationGenerated,
+          snowballMode: s.snowballMode,
+          snowballRound: s.snowballRound,
+          seedAnnotatedCount: s.seedAnnotatedCount,
+        },
+      })
+      return true
+    } catch {
+      return false
+    }
+  },
+
+  hydrateFromCheckpoint: (cp) => {
+    const ws = (cp.workflow_state || {}) as Record<string, unknown>
+    const disk = cp.disk_state
+    const stage = (cp.current_stage as Stage) || 'upload'
+    const completed = (cp.completed_stages || []) as Stage[]
+
+    // 恢复 vlmResult（兼容后端存的 classes 数组或完整对象）
+    let restoredVlm: VLMResult | null = null
+    if (cp.vlm_result) {
+      if (Array.isArray(cp.vlm_result)) {
+        restoredVlm = { classes: cp.vlm_result as VLMClass[], raw_vlm_response: '', confidence: null }
+      } else if (typeof cp.vlm_result === 'object') {
+        restoredVlm = cp.vlm_result as VLMResult
+      }
+    }
+
+    const rawTrain = (cp.train_config || {}) as Partial<TrainConfig>
+    const mergedTrain: TrainConfig = {
+      ...defaultTrainConfig,
+      ...rawTrain,
+      // 跨机不锁定旧机器的增量绝对路径或 cpu
+      trainMode: rawTrain.trainMode || defaultTrainConfig.trainMode,
+    }
+    const mergedAug: AugmentConfig = {
+      ...defaultAugConfig,
+      ...((cp.augment_config || {}) as Partial<AugmentConfig>),
+    }
+
+    const neg = cp.negotiation
+    const qr = cp.quality_report as Record<string, unknown> | null
+    const restoredQuality: DataQualityReport | null = qr
+      ? {
+          totalImages: Number(qr.total_images ?? qr.totalImages ?? 0),
+          avgBoxesPerImage: Number(qr.avg_boxes_per_image ?? qr.avgBoxesPerImage ?? 0),
+          warnings: (qr.warnings as string[]) || [],
+          classDistribution: ((qr.class_distribution ?? qr.classDistribution ?? []) as Array<Record<string, unknown>>).map((d) => ({
+            className: String(d.class_name ?? d.className ?? ''),
+            boxCount: Number(d.box_count ?? d.boxCount ?? 0),
+            avgBoxesPerImage: Number(d.avg_boxes_per_image ?? d.avgBoxesPerImage ?? 0),
+          })),
+        }
+      : null
+
+    set({
+      taskId: cp.task.id,
+      taskName: cp.task.name,
+      stage,
+      completedStages: completed.includes(stage) ? completed : [...completed, stage],
+      createdOnDevice: cp.created_on_device || cp.task.created_on_device || null,
+      sampleImages: [],
+      datasetImages: [],
+      userDescription: String(ws.userDescription ?? ''),
+      deviceProfileId: (ws.deviceProfileId as DeviceProfileId) || 'auto',
+      sampleImageBoxes: (ws.sampleImageBoxes as TaskState['sampleImageBoxes']) || [],
+      algorithmRegionBoxes: (ws.algorithmRegionBoxes as TaskState['algorithmRegionBoxes']) || [],
+      vlmResult: restoredVlm,
+      vlmStatus: restoredVlm ? 'success' : 'idle',
+      algorithmPlan: (cp.algorithm_plan as unknown as StoredAlgorithmPlan) || null,
+      skipLabeling: Boolean(ws.skipLabeling ?? false),
+      skipQualityCheck: ws.skipQualityCheck !== undefined ? Boolean(ws.skipQualityCheck) : true,
+      presetMode: (ws.presetMode as 'recommended' | 'custom') || 'recommended',
+      labelingRoute: (ws.labelingRoute as 'auto' | 'manual_seed') || 'auto',
+      labelingImageDir: (ws.labelingImageDir as string | null) || disk?.labeling_image_dir || null,
+      labeledImageCount: Number(disk?.labeled_image_count || cp.task.labeled_image_count || 0),
+      augConfig: mergedAug,
+      wasAugmented: Boolean(ws.wasAugmented ?? (disk?.aug_image_count > 0)),
+      totalImageCount: Number(ws.totalImageCount || disk?.aug_image_count || disk?.labeled_image_count || 0),
+      augmentationGenerated: Number(ws.augmentationGenerated || 0),
+      splitStats: cp.split_stats || { train: 0, val: 0, test: 0 },
+      qualityReport: restoredQuality,
+      trainConfig: mergedTrain,
+      trainConfigOverrides: {},
+      artifacts: cp.artifacts || {},
+      trainingProgress: cp.training_progress
+        ? {
+            state: (cp.training_state as TrainingProgress['state']) || 'idle',
+            currentEpoch: Number((cp.training_progress as Record<string, unknown>).current_epoch ?? 0),
+            totalEpochs: Number((cp.training_progress as Record<string, unknown>).total_epochs ?? mergedTrain.epochs),
+            currentMap: Number((cp.training_progress as Record<string, unknown>).current_map ?? cp.best_map50 ?? 0),
+            startedAt: cp.task.updated_at,
+          }
+        : null,
+      snowballMode: Boolean(ws.snowballMode ?? false),
+      snowballRound: Number(ws.snowballRound ?? 0),
+      seedAnnotatedCount: Number(disk?.seed_label_count || ws.seedAnnotatedCount || 0),
+      conversationId: neg?.conversation_id || null,
+      negotiationMessages: (neg?.messages || []).map((m, idx) => ({
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp || idx,
+        metadata: m.metadata as NegotiationMessage['metadata'],
+      })),
+      negotiatedConfig: (neg?.current_config as unknown as NegotiatedConfig) || null,
+      negotiationConverged: Boolean(neg?.confirmed ?? false),
+      negotiationInitialized: Boolean(neg),
+      previewResults: [],
+    })
+  },
 
   setTaskMeta: (taskId, taskName) => set({
     taskId,
@@ -559,6 +685,12 @@ export const useTaskStore = create<TaskState>()(
   setSkipLabeling: (skip: boolean) => set({ skipLabeling: skip }),
 
   setSkipQualityCheck: (skip: boolean) => set({ skipQualityCheck: skip }),
+
+  setAppliedPreset: (preset) => set({ appliedPreset: preset }),
+
+  setPresetMode: (mode) => set({ presetMode: mode }),
+
+  setLabelingRoute: (route) => set({ labelingRoute: route }),
 
   setLabelingImageDir: (dir: string | null) => set({ labelingImageDir: dir }),
 
@@ -677,6 +809,8 @@ export const useTaskStore = create<TaskState>()(
       taskId: null,
       taskName: '',
       stage: 'upload',
+      completedStages: [],
+      createdOnDevice: null,
       sampleImages: [],
       datasetImages: [],
       sampleImageBoxes: [],

@@ -39,6 +39,7 @@ class OrchestratorResponse:
         should_preview: bool = False,
         converged: bool = False,
         missing: Optional[List[str]] = None,
+        suggested_options: Optional[List[str]] = None,
     ):
         self.conversation_id = conversation_id
         self.reply = reply
@@ -46,6 +47,7 @@ class OrchestratorResponse:
         self.should_preview = should_preview
         self.converged = converged
         self.missing = missing or []
+        self.suggested_options = suggested_options or []
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -53,6 +55,7 @@ class OrchestratorResponse:
             "reply": self.reply,
             "updated_config": self.updated_config,
             "should_preview": self.should_preview,
+            "suggested_options": self.suggested_options,
             "convergence": {
                 "converged": self.converged,
                 "missing": self.missing,
@@ -189,8 +192,15 @@ class NegotiationOrchestrator:
                 agent_a_response.converged,
             )
 
-            # 生成基础配置
+            # 生成基础配置，并保留 Agent A 首轮拆解出的结构化规则提示
             updated_config = self._fallback_config_from_vlm(initial_understanding)
+            if agent_a_response.intent_update:
+                hints = dict(updated_config.get("algorithm_hints") or {})
+                for k in ("events", "regions", "structured_rules", "extra_capabilities", "constraints"):
+                    if agent_a_response.intent_update.get(k):
+                        hints[k] = agent_a_response.intent_update[k]
+                if hints:
+                    updated_config["algorithm_hints"] = hints
             conv.current_config = updated_config
             conv.algorithm_hints = updated_config.get("algorithm_hints")
 
@@ -285,6 +295,7 @@ class NegotiationOrchestrator:
                 "should_preview": agent_a_response.should_preview,
                 "converged": final_converged,
                 "config_updated": updated_config is not None,
+                "suggested_options": agent_a_response.suggested_options,
             },
         })
         conv.messages = messages
@@ -305,6 +316,7 @@ class NegotiationOrchestrator:
             should_preview=agent_a_response.should_preview,
             converged=final_converged,
             missing=agent_a_response.missing if not force_converged else [],
+            suggested_options=agent_a_response.suggested_options,
         )
 
     def confirm(self, task_id: str, conversation_id: str) -> Dict[str, Any]:

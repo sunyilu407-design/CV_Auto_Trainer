@@ -45,13 +45,14 @@ def _model_cache_dir() -> Path:
 
 
 def get_grounding_dino_status() -> Dict[str, Any]:
-    cache_dir = _model_cache_dir()
-    snapshots = cache_dir / "snapshots"
-    has_snapshot = snapshots.exists() and any(p.is_dir() for p in snapshots.iterdir())
+    from utils.model_store import resolve_hf_repo_dir
+
+    cache_dir, details = resolve_hf_repo_dir(DEFAULT_MODEL_ID)
     return {
         "model": DEFAULT_MODEL_ID,
         "cache_dir": str(cache_dir),
-        "installed": bool(has_snapshot),
+        "installed": details["installed"],
+        "complete_snapshots": details["complete_snapshots"],
     }
 
 
@@ -125,10 +126,16 @@ def run_grounding_dino_detection(
         device = get_device()
         dtype = torch.float16 if device == "cuda" else torch.float32
 
-        logger.info("[GroundingDINO] Loading %s on %s", DEFAULT_MODEL_ID, device)
-        processor = AutoProcessor.from_pretrained(DEFAULT_MODEL_ID)
+        from utils.model_store import get_local_hf_hub_dir, resolve_hf_repo_dir
+
+        _, gd_details = resolve_hf_repo_dir(DEFAULT_MODEL_ID)
+        local_snapshot = gd_details["complete_snapshots"][0] if gd_details["installed"] else None
+        load_source = local_snapshot or DEFAULT_MODEL_ID
+        load_kwargs = {"local_files_only": True} if local_snapshot else {"cache_dir": str(get_local_hf_hub_dir())}
+        logger.info("[GroundingDINO] Loading %s on %s", load_source, device)
+        processor = AutoProcessor.from_pretrained(load_source, **load_kwargs)
         model = AutoModelForZeroShotObjectDetection.from_pretrained(
-            DEFAULT_MODEL_ID, torch_dtype=dtype
+            load_source, torch_dtype=dtype, **load_kwargs
         ).to(device)
         model.eval()
 

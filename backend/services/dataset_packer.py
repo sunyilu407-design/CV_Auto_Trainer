@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -55,24 +56,50 @@ def split_dataset_stratified(
                 return p
         return None
 
-    class_groups: dict[int, list[tuple[Path, Path]]] = {}
-    for lbl_path in Path(label_dir).glob("*.txt"):
+    def _group_key(stem: str) -> str:
+        # 增强图命名为 <原图>_aug00001：同一张原图的所有增强图必须在同一个 split，
+        # 否则验证集会混入训练图的增强版本（数据泄漏，mAP 虚高）。
+        return re.sub(r"_aug\d{5}$", "", stem)
+
+    # 先按“原图”分组，再按组的主导类别分层
+    source_groups: dict[str, list[tuple[Path, Path]]] = {}
+    for lbl_path in sorted(Path(label_dir).glob("*.txt")):
         img_path = _find_image(Path(image_dir), lbl_path.stem)
         if img_path is None:
             continue
-        cls = _dominant_class(lbl_path)
-        class_groups.setdefault(cls, []).append((img_path, lbl_path))
+        source_groups.setdefault(_group_key(lbl_path.stem), []).append((img_path, lbl_path))
+
+    class_groups: dict[int, list[list[tuple[Path, Path]]]] = {}
+    for key, members in sorted(source_groups.items()):
+        # 用组内第一个（优先原图）的主导类别作为分层依据
+        members.sort(key=lambda m: m[1].stem != key)
+        cls = _dominant_class(members[0][1])
+        class_groups.setdefault(cls, []).append(members)
 
     splits: dict[str, list[tuple[Path, Path]]] = {"train": [], "val": [], "test": []}
+    group_splits: dict[str, list[list[tuple[Path, Path]]]] = {"train": [], "val": [], "test": []}
 
-    for cls, items in class_groups.items():
-        random.shuffle(items)
-        n = len(items)
+    for cls, groups in class_groups.items():
+        random.shuffle(groups)
+        n = len(groups)
         n_train = int(n * ratios[0])
         n_val = int(n * ratios[1])
-        splits["train"].extend(items[:n_train])
-        splits["val"].extend(items[n_train : n_train + n_val])
-        splits["test"].extend(items[n_train + n_val :])
+        # 小数据集下 int() 会把 val 截断为 0，导致训练时找不到验证图片：至少保证 1 组验证
+        if ratios[1] > 0 and n >= 2 and n_val == 0:
+            n_val = 1
+        n_train = min(n_train, n - n_val) if n - n_val >= 1 else n_train
+        group_splits["train"].extend(groups[:n_train])
+        group_splits["val"].extend(groups[n_train : n_train + n_val])
+        group_splits["test"].extend(groups[n_train + n_val :])
+
+    # 全局兜底：验证集仍为空时（例如每类只有 1 组），从 train 或 test 调 1 组
+    if ratios[1] > 0 and not group_splits["val"]:
+        donor = "test" if group_splits["test"] else ("train" if len(group_splits["train"]) > 1 else None)
+        if donor:
+            group_splits["val"].append(group_splits[donor].pop())
+    for name, groups in group_splits.items():
+        for members in groups:
+            splits[name].extend(members)
 
     for split_name, items in splits.items():
         img_out = Path(output_root) / "images" / split_name
@@ -97,8 +124,10 @@ def generate_data_yaml(
     生成 Ultralytics/YOLO 训练所需的 data.yaml 配置文件。
     返回写入的绝对路径。
     """
+    # 使用相对路径 "."：Ultralytics 会以 data.yaml 所在目录为基准解析 images/train 等，
+    # 跨 Windows/Linux 或迁移目录后无需重写 data.yaml 即可直接训练。
     config = {
-        "path": str(Path(dataset_root).resolve()),
+        "path": ".",
         "train": "images/train",
         "val": "images/val",
         "test": "images/test",

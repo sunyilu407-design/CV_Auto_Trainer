@@ -6,7 +6,7 @@ export type CloudProvider = 'generic' | 'autodl'
 export type VlmProvider = 'openai' | 'kimi' | 'minimax' | 'zhipu' | 'gemini' | 'claude' | 'custom'
 export type VlmApiFormat = 'openai' | 'anthropic' | 'gemini'
 export type ReasoningProvider = 'deepseek' | 'openai' | 'kimi' | 'qwen' | 'zhipu' | 'custom'
-export type DetectionEngineType = 'auto' | 'yolo_world' | 'locate_anything'
+export type DetectionEngineType = 'auto' | 'yolo_world' | 'grounding_dino' | 'locate_anything'
 export type VqaEngineType = 'auto' | 'moondream' | 'eagle_vqa'
 
 export interface UserSettings {
@@ -44,6 +44,7 @@ export interface UserSettings {
   vqaEngine: VqaEngineType
   locateAnythingEnabled: boolean
   eagleVqaEnabled: boolean
+  sam2SegEnabled: boolean
 }
 
 interface SettingsState {
@@ -86,6 +87,7 @@ const snakeToCamel: Record<string, string> = {
   vqa_engine: 'vqaEngine',
   locate_anything_enabled: 'locateAnythingEnabled',
   eagle_vqa_enabled: 'eagleVqaEnabled',
+  sam2_seg_enabled: 'sam2SegEnabled',
 }
 
 const camelToSnake: Record<string, string> = Object.fromEntries(
@@ -135,6 +137,7 @@ const defaultSettings: UserSettings = {
   vqaEngine: 'auto',
   locateAnythingEnabled: false,
   eagleVqaEnabled: false,
+  sam2SegEnabled: false,
 }
 
 function authHeaders(): HeadersInit {

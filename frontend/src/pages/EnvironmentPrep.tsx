@@ -9,18 +9,51 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-function StepCard({ title, subtitle, status, size }: { title: string; subtitle: string; status: string; size?: string }) {
-  const color = status === 'complete' ? 'var(--success-green)' : status === 'running' ? 'var(--develop-blue)' : status === 'optional' ? '#f59e0b' : 'var(--gray-400)'
-  const label = status === 'complete' ? '已就绪' : status === 'running' ? '准备中' : status === 'optional' ? '可选' : '等待中'
+function StepCard({
+  title,
+  subtitle,
+  status,
+  size,
+  pathHint,
+}: {
+  title: string
+  subtitle: string
+  status: string
+  size?: string
+  pathHint?: string
+}) {
+  const color =
+    status === 'complete'
+      ? 'var(--success-green)'
+      : status === 'running'
+        ? 'var(--develop-blue)'
+        : status === 'error'
+          ? 'var(--ship-red)'
+          : status === 'optional'
+            ? '#f59e0b'
+            : 'var(--gray-400)'
+  const label =
+    status === 'complete'
+      ? '已就绪'
+      : status === 'running'
+        ? '准备中'
+        : status === 'error'
+          ? '失败'
+          : status === 'optional'
+            ? '可选'
+            : '未就绪'
 
   return (
-    <div style={{ padding: 16, borderRadius: 10, background: '#fff', border: '1px solid var(--gray-100)', boxShadow: 'var(--shadow-sm)' }}>
+    <div style={{ padding: 16, borderRadius: 10, background: '#fff', border: `1px solid ${status === 'error' ? 'rgba(239,68,68,0.35)' : 'var(--gray-100)'}`, boxShadow: 'var(--shadow-sm)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
         <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-900)' }}>{title}</span>
         <span style={{ padding: '3px 8px', borderRadius: 999, background: `${color}14`, color, fontSize: 11, fontWeight: 600 }}>{label}</span>
       </div>
-      <p style={{ margin: 0, fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.6 }}>{subtitle}</p>
-      {size && <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--gray-400)' }}>缓存大小：{size}</p>}
+      <p style={{ margin: 0, fontSize: 12, color: status === 'error' ? 'var(--ship-red)' : 'var(--gray-500)', lineHeight: 1.6 }}>{subtitle}</p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8, fontSize: 11, color: 'var(--gray-400)' }}>
+        {size && <span>缓存大小：{size}</span>}
+        {pathHint && <span style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>路径：{pathHint}</span>}
+      </div>
     </div>
   )
 }
@@ -29,35 +62,29 @@ export default function EnvironmentPrep() {
   const { setStage, skipQualityCheck, setSkipQualityCheck, skipLabeling } = useTaskStore()
   const [state, setState] = useState<ModelPrepState | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [autoStarted, setAutoStarted] = useState(false)
+  const [vqaEngine, setVqaEngine] = useState<'moondream' | 'eagle_vqa'>('moondream')
 
-  const includeMoondream = !skipQualityCheck && !skipLabeling
+  const includeMoondream = !skipQualityCheck && !skipLabeling && vqaEngine === 'moondream'
 
   const refresh = async () => {
     try {
       setState(await fetchModelStatus())
       setError(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '无法连接 Worker')
+      setError(e instanceof Error ? e.message : '无法连接 Worker（请确认 7860 端口已启动）')
     }
   }
 
   useEffect(() => {
     refresh()
-    const interval = setInterval(refresh, 3000)
-    return () => clearInterval(interval)
   }, [])
 
+  // 仅在后台正在下载/准备模型时轮询，空闲时不再反复请求
   useEffect(() => {
-    const status = state?.status
-    if (!status || autoStarted || skipLabeling || state?.running) return
-    if (!status.yolo_world.installed || !status.clip.installed) {
-      setAutoStarted(true)
-      prepareModels()
-        .then(setState)
-        .catch((e) => setError(e instanceof Error ? e.message : '启动模型准备失败'))
-    }
-  }, [autoStarted, skipLabeling, state])
+    if (!state?.running) return
+    const interval = setInterval(refresh, 3000)
+    return () => clearInterval(interval)
+  }, [state?.running])
 
   const status = state?.status
   const yoloReady = Boolean(status?.yolo_world.installed)
@@ -66,7 +93,8 @@ export default function EnvironmentPrep() {
   const locateAnythingReady = Boolean(status?.locate_anything?.installed)
   const eagleVqaReady = Boolean(status?.eagle_vqa?.installed)
   const requiredReady = skipLabeling || (yoloReady && clipReady)
-  const canContinue = requiredReady && (skipQualityCheck || moondreamReady || locateAnythingReady || eagleVqaReady || skipLabeling)
+  const vqaReady = vqaEngine === 'eagle_vqa' ? eagleVqaReady : moondreamReady
+  const canContinue = requiredReady && (skipQualityCheck || skipLabeling || vqaReady)
 
   const progressText = useMemo(() => {
     if (error) return error
@@ -78,8 +106,10 @@ export default function EnvironmentPrep() {
 
   const startPrepare = async () => {
     try {
-      // TODO: 添加用户选择的引擎选项
-      setState(await prepareModels({ includeMoondream: !skipQualityCheck && !skipLabeling }))
+      setState(await prepareModels({
+        includeMoondream,
+        includeEagleVqa: !skipQualityCheck && !skipLabeling && vqaEngine === 'eagle_vqa',
+      }))
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : '启动模型准备失败')
@@ -101,33 +131,38 @@ export default function EnvironmentPrep() {
         <div style={{ display: 'grid', gap: 12 }}>
           <StepCard
             title="YOLO-World"
-            subtitle={state?.steps.yolo_world.message ?? '用于第一段开放词表目标检测'}
-            status={state?.steps.yolo_world.status ?? 'pending'}
-            size={status ? formatSize(status.yolo_world.worker_path.size_bytes || status.yolo_world.cwd_path.size_bytes) : undefined}
+            subtitle={state?.steps.yolo_world?.message ?? '用于第一段开放词表目标检测'}
+            status={state?.steps.yolo_world?.status ?? (yoloReady ? 'complete' : 'pending')}
+            size={status ? formatSize(status.yolo_world.size_bytes ?? (status.yolo_world.worker_path.size_bytes || status.yolo_world.cwd_path.size_bytes)) : undefined}
+            pathHint={status ? (yoloReady ? status.yolo_world.selected_path : status.yolo_world.target_path) : undefined}
           />
           <StepCard
             title="CLIP ViT-B-32"
-            subtitle={state?.steps.clip.message ?? 'YOLO-World 设置类别时需要的文本编码权重'}
-            status={state?.steps.clip.status ?? 'pending'}
+            subtitle={state?.steps.clip?.message ?? 'YOLO-World 设置类别时需要的文本编码权重'}
+            status={state?.steps.clip?.status ?? (clipReady ? 'complete' : 'pending')}
             size={status ? formatSize(status.clip.cache.size_bytes) : undefined}
+            pathHint={status ? (clipReady ? status.clip.cache.path : status.clip.target_path) : undefined}
           />
           <StepCard
             title="Moondream2"
-            subtitle={state?.steps.moondream.message ?? '用于第二段 VQA 质检，体积较大，可按需启用'}
-            status={skipQualityCheck ? 'optional' : (state?.steps.moondream.status ?? 'pending')}
+            subtitle={state?.steps.moondream?.message ?? '用于第二段 VQA 质检，体积较大，可按需启用'}
+            status={skipQualityCheck ? (moondreamReady ? 'complete' : 'optional') : (state?.steps.moondream?.status ?? 'pending')}
             size={status ? formatSize(status.moondream.cache.size_bytes) : undefined}
+            pathHint={status ? (moondreamReady ? status.moondream.cache.path : status.moondream.target_path) : undefined}
           />
           <StepCard
             title="LocateAnything"
-            subtitle={status?.locate_anything ? 'Eagle 家族检测引擎，支持 OCR/GUI 定位（需要 6GB+ 显存）' : '可选：更快的检测速度(12.7 BPS)'}
-            status={status?.locate_anything?.installed ? 'complete' : 'optional'}
+            subtitle={state?.steps.locate_anything?.message ?? '可选：Eagle 家族检测引擎，支持 OCR/GUI 定位（需要 6GB+ 显存）'}
+            status={state?.steps.locate_anything?.status ?? (locateAnythingReady ? 'complete' : 'optional')}
             size={status?.locate_anything ? formatSize(status.locate_anything.size_bytes) : undefined}
+            pathHint={status?.locate_anything ? (locateAnythingReady ? status.locate_anything.cache.path : status.locate_anything.target_path) : undefined}
           />
           <StepCard
             title="Eagle2.5 VQA"
-            subtitle={status?.eagle_vqa ? 'Eagle 家族 VQA 引擎，更强的视觉理解能力（需要 16GB+ 显存）' : '可选：更精确的质检能力'}
-            status={status?.eagle_vqa?.installed ? 'complete' : 'optional'}
+            subtitle={state?.steps.eagle_vqa?.message ?? '可选：Eagle 家族 VQA 引擎（需要 16GB+ 显存）'}
+            status={state?.steps.eagle_vqa?.status ?? (eagleVqaReady ? 'complete' : 'optional')}
             size={status?.eagle_vqa ? formatSize(status.eagle_vqa.size_bytes) : undefined}
+            pathHint={status?.eagle_vqa ? (eagleVqaReady ? status.eagle_vqa.cache.path : status.eagle_vqa.target_path) : undefined}
           />
         </div>
       </div>
@@ -159,17 +194,28 @@ export default function EnvironmentPrep() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
             <button
               className="btn"
-              style={{ justifyContent: 'flex-start', background: '#fff', color: 'var(--gray-700)', border: '1px solid var(--gray-200)' }}
+              onClick={() => setVqaEngine('moondream')}
+              style={{
+                justifyContent: 'flex-start',
+                background: vqaEngine === 'moondream' ? 'var(--develop-blue)' : '#fff',
+                color: vqaEngine === 'moondream' ? '#fff' : 'var(--gray-700)',
+                border: `1px solid ${vqaEngine === 'moondream' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
+              }}
             >
               Moondream2（默认，4GB 显存）
             </button>
             <button
               className="btn"
-              style={{ justifyContent: 'flex-start', background: '#fff', color: eagleVqaReady ? 'var(--gray-700)' : 'var(--gray-400)', border: '1px solid var(--gray-200)', cursor: eagleVqaReady ? 'pointer' : 'not-allowed' }}
-              disabled={!eagleVqaReady}
-              title={eagleVqaReady ? 'Eagle2.5 VQA（需要 16GB 显存）' : '需要安装 Eagle2.5 VQA 模型'}
+              onClick={() => setVqaEngine('eagle_vqa')}
+              style={{
+                justifyContent: 'flex-start',
+                background: vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : '#fff',
+                color: vqaEngine === 'eagle_vqa' ? '#fff' : (eagleVqaReady ? 'var(--gray-700)' : 'var(--gray-500)'),
+                border: `1px solid ${vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
+              }}
+              title="Eagle2.5 VQA（需要 16GB 显存）"
             >
-              Eagle2.5（需要 16GB 显存）
+              Eagle2.5（需要 16GB 显存）{eagleVqaReady ? '' : '（未安装）'}
             </button>
           </div>
           <p style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.7, margin: 0 }}>
@@ -184,10 +230,21 @@ export default function EnvironmentPrep() {
             <h3 style={{ fontSize: 14, fontWeight: 600, color: state?.error || error ? 'var(--ship-red)' : 'var(--gray-800)', marginBottom: 4 }}>准备状态</h3>
             <p style={{ fontSize: 12, color: state?.error || error ? 'var(--ship-red)' : 'var(--gray-500)', margin: 0, lineHeight: 1.6 }}>{progressText}</p>
           </div>
-          <button className="btn btn-secondary" onClick={startPrepare} disabled={state?.running}>
-            {state?.running ? '准备中...' : includeMoondream ? '准备全部模型' : '准备必需模型'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+            <button className="btn btn-secondary" onClick={refresh} disabled={state?.running}>
+              刷新状态
+            </button>
+            <button className="btn btn-secondary" onClick={startPrepare} disabled={state?.running}>
+              {state?.running ? '准备中...' : includeMoondream ? '下载/准备全部模型' : '下载/准备必需模型'}
+            </button>
+          </div>
         </div>
+        {status?.models_dir && (
+          <p style={{ fontSize: 11, color: 'var(--gray-400)', margin: '10px 0 0', lineHeight: 1.6 }}>
+            离线部署：在联网机器运行 <code style={{ fontFamily: 'var(--font-mono)' }}>python cli.py download-models --hf-mirror</code>，然后将{' '}
+            <code style={{ fontFamily: 'var(--font-mono)' }}>{status.models_dir}</code> 目录拷贝到本机同路径后点击“刷新状态”即可免联网使用。
+          </p>
+        )}
       </div>
 
       <div className="flex gap-3">

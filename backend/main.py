@@ -1,15 +1,14 @@
-import os
+﻿import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.websockets import WebSocket as WsClient
-import uvicorn, asyncio
+import uvicorn, asyncio, httpx
 
-from routers import tasks, vlm, settings, training, files, auth, algorithm, models as models_router, reasoning, negotiate
+from routers import tasks, vlm, settings, training, files, auth, algorithm, models as models_router, reasoning, negotiate, chunked_upload
 from models.database import SessionLocal
 from routers.auth import seed_admin_user
 
@@ -93,69 +92,88 @@ app.include_router(algorithm.router)
 app.include_router(settings.router)
 app.include_router(training.router)
 app.include_router(files.router)
+app.include_router(chunked_upload.router)
 app.include_router(auth.router)
 app.include_router(models_router.router)
 app.include_router(reasoning.router)
 app.include_router(negotiate.router)
 
-# ── Worker WebSocket 中继 ──────────────────────────────────────────────────────
-# 前端连 ws://127.0.0.1:8000/ws，后端透明代理到 Worker ws://127.0.0.1:7860/ws。
-WORKER_WS_URL = "ws://127.0.0.1:7860/ws"
+# ── Worker HTTP & WebSocket 单端口反代 ─────────────────────────────────────────
+# 魔搭 PORTS / Docker / frpc 场景只暴露 8000 端口时，前端所有请求全部走同源 8000：
+#   - /worker-api/<path> → http://127.0.0.1:7860/<path>
+#   - /ws                → ws://127.0.0.1:7860/ws
+WORKER_HTTP_URL = os.getenv("CV_AUTO_TRAINER_WORKER_URL", "http://127.0.0.1:7860").rstrip("/")
+WORKER_WS_URL = os.getenv(
+    "CV_AUTO_TRAINER_WORKER_WS_URL",
+    WORKER_HTTP_URL.replace("https://", "wss://", 1).replace("http://", "ws://", 1) + "/ws",
+)
+
+
+@app.api_route("/worker-api/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+async def proxy_http_to_worker(subpath: str, request: Request):
+    """将前端对 /worker-api/* 的 HTTP 请求转发到本机/容器 Worker（避免跨端口与混合内容问题）。"""
+    target_url = f"{WORKER_HTTP_URL}/{subpath}"
+    if request.url.query:
+        target_url = f"{target_url}?{request.url.query}"
+    body = await request.body()
+    forward_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in ("host", "content-length", "connection")
+    }
+    try:
+        async with httpx.AsyncClient(timeout=300.0, trust_env=False) as client:
+            resp = await client.request(
+                method=request.method,
+                url=target_url,
+                content=body,
+                headers=forward_headers,
+            )
+        resp_headers = {
+            k: v for k, v in resp.headers.items()
+            if k.lower() not in ("content-encoding", "transfer-encoding", "content-length", "connection")
+        }
+        return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
+    except httpx.HTTPError as exc:
+        return Response(
+            content=f'{{"detail":"Worker unavailable ({WORKER_HTTP_URL}): {exc}"}}',
+            status_code=502,
+            media_type="application/json",
+        )
 
 
 @app.websocket("/ws")
 async def proxy_websocket_to_worker(ws: WebSocket):
-    """
-    全双工透明代理：前端 ←→ 后端 ←→ Worker
-    使用 Starlette 内置 WebSocket 客户端，避免第三方库版本兼容问题。
-    """
+    """全双工透明代理：前端 ←→ 后端(:8000/ws) ←→ Worker(:7860/ws)。"""
+    import websockets
+
     await ws.accept()
-
-    upstream: WsClient | None = None
-    pump_task: asyncio.Task | None = None
-
-    async def pump_worker_to_frontend():
-        """Worker → 前端异步转发（必须在 upstream 生命周期内运行）"""
-        assert upstream is not None
-        try:
-            while True:
-                msg = await upstream.receive_text()
-                await ws.send_text(msg)
-        except Exception:
-            pass
-
     try:
-        # 连接 Worker
-        upstream = WsClient(WORKER_WS_URL)
-        await upstream.accept()
+        async with websockets.connect(WORKER_WS_URL, max_size=None, ping_interval=None) as upstream:
+            async def frontend_to_worker():
+                while True:
+                    msg = await ws.receive_text()
+                    await upstream.send(msg)
 
-        # 启动 worker → frontend 转发任务（前端 ← ws ← 后端 ← upstream ← worker）
-        pump_task = asyncio.create_task(pump_worker_to_frontend())
+            async def worker_to_frontend():
+                async for msg in upstream:
+                    if isinstance(msg, bytes):
+                        await ws.send_bytes(msg)
+                    else:
+                        await ws.send_text(msg)
 
-        # 主循环：接收前端消息，转发给 worker
-        while True:
-            try:
-                msg = await ws.receive_text()
-                await upstream.send_text(msg)
-            except WebSocketDisconnect:
-                break
-            except Exception:
-                break
-
+            t1 = asyncio.create_task(frontend_to_worker())
+            t2 = asyncio.create_task(worker_to_frontend())
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for p in pending:
+                p.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except WebSocketDisconnect:
+        pass
     except Exception:
         try:
             await ws.close(code=1011, reason="Worker unavailable")
         except Exception:
             pass
-    finally:
-        if pump_task:
-            pump_task.cancel()
-            await asyncio.gather(pump_task, return_exceptions=True)
-        if upstream:
-            try:
-                await upstream.close()
-            except Exception:
-                pass
 
 
 @app.get("/api/health")
@@ -172,7 +190,7 @@ if assets_path.exists():
 @app.get("/", include_in_schema=False)
 @app.get("/{full_path:path}", include_in_schema=False)
 def serve_frontend(full_path: str = ""):
-    if full_path.startswith(("api/", "docs", "openapi.json", "redoc", "assets/")):
+    if full_path.startswith(("api/", "worker-api/", "docs", "openapi.json", "redoc", "assets/")):
         return {"detail": "Not Found"}
 
     index_path = dist_path / "index.html"

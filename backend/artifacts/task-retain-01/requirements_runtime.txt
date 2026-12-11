@@ -1,0 +1,8 @@
+ultralytics>=8.3.0
+opencv-python-headless>=4.9.0
+numpy>=1.24.0
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+# 可选：如需启用 MQTT 推送请取消注释
+# paho-mqtt>=2.0.0
