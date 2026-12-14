@@ -23,34 +23,43 @@ import { useSettingsStore } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
 import { fetchGpuInfo, type GpuHardwareInfo } from './api/worker'
 
-const WORKFLOW_STAGES: { key: Stage; label: string; accent: string }[] = [
-  { key: 'upload', label: '需求录入', accent: '#0a72ef' },
-  { key: 'intent_confirm', label: '需求协商', accent: '#0a72ef' },
-  { key: 'algorithm_plan', label: '能力草案', accent: '#0a72ef' },
-  { key: 'environment', label: '环境准备', accent: '#0a72ef' },
-  { key: 'manual_annotation', label: '手动标注', accent: '#0a72ef' },
-  { key: 'seed_training', label: '种子训练', accent: '#0a72ef' },
-  { key: 'review_auto_labels', label: '标注审核', accent: '#f59e0b' },
-  { key: 'labeling', label: '数据准备', accent: '#0a72ef' },
-  { key: 'augment', label: '样本增强', accent: '#de1d8d' },
-  { key: 'review', label: '质量复核', accent: '#de1d8d' },
-  { key: 'offline_validation', label: '离线验证', accent: '#de1d8d' },
-  { key: 'train_config', label: '训练配置', accent: '#de1d8d' },
-  { key: 'training', label: '训练执行', accent: '#de1d8d' },
-  { key: 'video_inference', label: '效果演示', accent: '#ff5b4f' },
-  { key: 'delivery', label: '算法交付', accent: '#ff5b4f' },
+const WORKFLOW_STAGES: { key: Stage; label: string; group: 'plan' | 'data' | 'train' | 'deliver' }[] = [
+  { key: 'upload', label: '需求录入', group: 'plan' },
+  { key: 'intent_confirm', label: '需求协商', group: 'plan' },
+  { key: 'algorithm_plan', label: '能力草案', group: 'plan' },
+  { key: 'environment', label: '环境准备', group: 'data' },
+  { key: 'manual_annotation', label: '手动标注', group: 'data' },
+  { key: 'seed_training', label: '种子训练', group: 'data' },
+  { key: 'review_auto_labels', label: '标注审核', group: 'data' },
+  { key: 'labeling', label: '数据准备', group: 'data' },
+  { key: 'augment', label: '样本增强', group: 'data' },
+  { key: 'review', label: '质量复核', group: 'data' },
+  { key: 'offline_validation', label: '离线验证', group: 'data' },
+  { key: 'train_config', label: '训练配置', group: 'train' },
+  { key: 'training', label: '训练执行', group: 'train' },
+  { key: 'video_inference', label: '效果演示', group: 'deliver' },
+  { key: 'delivery', label: '算法交付', group: 'deliver' },
 ]
 
 function App() {
   const { stage, taskId, completedStages, setStage, saveCheckpointToServer, createdOnDevice, setCreatedOnDevice, labelingRoute } = useTaskStore()
   const [showSettings, setShowSettings] = useState(false)
   const [showTasks, setShowTasks] = useState(false)
+  const [openRailGroup, setOpenRailGroup] = useState<'plan' | 'data' | 'train' | 'deliver' | null>(null)
+  const [railToast, setRailToast] = useState<string | null>(null)
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
   const [gpuInfo, setGpuInfo] = useState<GpuHardwareInfo | null>(null)
   const { loadSettings } = useSettingsStore()
   const { isLoggedIn, user, logout } = useAuthStore()
 
-  const refreshHardware = async () => {
+  const showNotice = (msg: string) => {
+    setRailToast(msg)
+    setTimeout(() => {
+      setRailToast((prev) => (prev === msg ? null : prev))
+    }, 2800)
+  }
+
+  const refreshHardware = async (notify = false) => {
     try {
       const hw = await fetchGpuInfo()
       setGpuInfo(hw)
@@ -58,8 +67,21 @@ function App() {
         const tag = hw.device === 'cuda' ? `cuda:${hw.name || 'GPU'}` : hw.device
         setCreatedOnDevice(tag)
       }
+      if (notify) {
+        const label = hw.cudaMismatch
+          ? 'CUDA 未启用（检测到显卡但当前为 CPU PyTorch）'
+          : hw.device === 'cuda'
+            ? `GPU ${hw.name || 'CUDA'} (${hw.totalMemoryGB || '?'}GB)`
+            : hw.device === 'mps'
+              ? `Apple MPS (${hw.totalMemoryGB || '?'}GB)`
+              : `CPU 算力模式 (${hw.totalMemoryGB || '?'}GB 可用内存)`
+        showNotice(`算力状态已刷新：${label}`)
+      }
     } catch {
       setGpuInfo(null)
+      if (notify) {
+        showNotice('无法连接 Worker 算力节点，请确认 Worker 已启动')
+      }
     }
   }
 
@@ -77,7 +99,7 @@ function App() {
     setTimeout(() => setSaveFeedback(null), 2000)
   }
 
-  // 动态精简步骤条：按当前打标路线只展示用户正在走的支路（自动打标 vs 手动种子滚雪球），隐藏无关互斥步骤
+  // 动态精简步骤条：按当前打标路线只展示用户正在走的支路（自动打标 vs 手动种子滚雪球）
   const manualBranchStages = new Set<Stage>(['manual_annotation', 'seed_training', 'review_auto_labels'])
   const autoBranchStages = new Set<Stage>(['environment', 'labeling'])
   const isManualBranch = labelingRoute === 'manual_seed' || manualBranchStages.has(stage)
@@ -90,8 +112,8 @@ function App() {
     return true
   })
   const activeIndex = visibleStages.findIndex((s) => s.key === stage)
+  const currentGroup = WORKFLOW_STAGES.find((s) => s.key === stage)?.group ?? 'plan'
 
-  // Not logged in — show login page
   if (!isLoggedIn) {
     return <Login />
   }
@@ -111,275 +133,581 @@ function App() {
     logout()
   }
 
+  const RAIL_GROUPS: { key: 'plan' | 'data' | 'train' | 'deliver'; title: string; desc: string }[] = [
+    { key: 'plan', title: '需求与方案', desc: '录入素材、AI 需求协商与规则蓝图设计' },
+    { key: 'data', title: '数据与打标', desc: '自动/种子打标、数据增强与质量复核' },
+    { key: 'train', title: '模型训练', desc: '选择底座参数并实时监控训练曲线' },
+    { key: 'deliver', title: '演示与交付', desc: '视频规则联调演示、权重归档与信号部署包' },
+  ]
+
+  const handleRailGroupClick = (group: 'plan' | 'data' | 'train' | 'deliver') => {
+    setOpenRailGroup((prev) => (prev === group ? null : group))
+  }
+
+  const canAccessStage = (targetStage: Stage, idxInVisible: number) => {
+    if (targetStage === 'upload') return true
+    if (!taskId) return false
+    return targetStage === stage || activeIndex > idxInVisible || completedStages.includes(targetStage)
+  }
+
+  const hardwareDotColor = gpuInfo?.cudaMismatch
+    ? '#e5533d'
+    : gpuInfo?.device === 'cuda' || gpuInfo?.device === 'mps'
+      ? '#d9f55b'
+      : '#f59e0b'
+
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--gray-50)' }}>
-      {/* ── Header ── */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 100,
-          background: 'rgba(255, 255, 255, 0.85)',
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
-          borderBottom: '1px solid var(--gray-100)',
-        }}
-      >
-        {/* Top bar */}
-        <div
-          style={{
-            maxWidth: 1100,
-            margin: '0 auto',
-            padding: '0 24px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            height: 52,
-          }}
-        >
-          {/* Logo */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <rect width="24" height="24" rx="6" fill="#171717" />
-              <path d="M6 12L10 16L18 8" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <div className="fn-shell">
+      {/* ── Fieldnote Left Obsidian Icon Rail ── */}
+      <aside className="fn-rail" aria-label="主工作台导航">
+        {/* Top: Brand + Phase Nav */}
+        <div className="fn-rail-group">
+          <button
+            type="button"
+            className="fn-rail-brand"
+            onClick={() => {
+              setOpenRailGroup(null)
+              setStage('upload')
+              window.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
+            title="回到首页：需求录入"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M5 17L12 5L19 17H5Z" stroke="#f4f6fa" strokeWidth="2" strokeLinejoin="round" />
+              <circle cx="12" cy="13.5" r="2" fill="#d9f55b" />
             </svg>
+            <span className="fn-rail-brand-dot" />
+          </button>
+
+          <div className="fn-rail-divider" />
+
+          <button
+            type="button"
+            className={`fn-rail-btn ${currentGroup === 'plan' || openRailGroup === 'plan' ? 'active' : ''}`}
+            data-label="需求与方案"
+            onClick={() => handleRailGroupClick('plan')}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className={`fn-rail-btn ${currentGroup === 'data' || openRailGroup === 'data' ? 'active' : ''}`}
+            data-label="数据与打标"
+            onClick={() => handleRailGroupClick('data')}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className={`fn-rail-btn ${currentGroup === 'train' || openRailGroup === 'train' ? 'active' : ''}`}
+            data-label="模型训练"
+            onClick={() => handleRailGroupClick('train')}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className={`fn-rail-btn ${currentGroup === 'deliver' || openRailGroup === 'deliver' ? 'active' : ''}`}
+            data-label="演示与交付"
+            onClick={() => handleRailGroupClick('deliver')}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+              <line x1="12" y1="22.08" x2="12" y2="12" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Bottom: Utility Rail Controls */}
+        <div className="fn-rail-group">
+          <button
+            type="button"
+            className="fn-rail-btn"
+            data-label={
+              gpuInfo?.cudaMismatch
+                ? 'CUDA 未启用（点击刷新）'
+                : gpuInfo?.device === 'cuda'
+                  ? `GPU: ${gpuInfo.name || 'CUDA'} (${gpuInfo.totalMemoryGB || '?'}GB)`
+                  : 'CPU 算力模式（点击刷新）'
+            }
+            onClick={() => refreshHardware(true)}
+          >
             <span
               style={{
-                fontSize: 14,
-                fontWeight: 600,
-                letterSpacing: '-0.5px',
-                color: 'var(--gray-900)',
+                width: 10,
+                height: 10,
+                borderRadius: '50%',
+                background: hardwareDotColor,
+                boxShadow: `0 0 12px ${hardwareDotColor}`,
               }}
-            >
-              CV Auto Trainer
-            </span>
-          </div>
+            />
+          </button>
 
-          {/* Right side */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {/* Live Hardware Badge */}
-            {gpuInfo && (
-              <button
-                onClick={refreshHardware}
-                title={gpuInfo.warning || `点击刷新算力状态 · PyTorch ${gpuInfo.torchVersion || ''}`}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  border: '1px solid transparent',
-                  background: gpuInfo.cudaMismatch
-                    ? 'rgba(239,68,68,0.12)'
-                    : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
-                      ? 'rgba(16,185,129,0.12)'
-                      : 'rgba(245,158,11,0.12)',
-                  color: gpuInfo.cudaMismatch
-                    ? '#dc2626'
-                    : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
-                      ? '#047857'
-                      : '#b45309',
-                }}
-              >
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />
-                {gpuInfo.cudaMismatch
-                  ? 'CUDA 未启用（显卡闲置）'
-                  : gpuInfo.device === 'cuda'
-                    ? `GPU: ${gpuInfo.name || 'CUDA'} (${gpuInfo.totalMemoryGB || '?'}GB)`
-                    : gpuInfo.device === 'mps'
-                      ? `MPS (${gpuInfo.totalMemoryGB || '?'}GB)`
-                      : 'CPU 模式'}
-              </button>
-            )}
+          <button
+            type="button"
+            className={`fn-rail-btn ${showTasks ? 'active' : ''}`}
+            data-label="我的任务与模型档案"
+            onClick={() => setShowTasks(true)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+            </svg>
+          </button>
 
-            {/* Save checkpoint */}
-            {taskId && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={handleManualSave}
-                title="保存当前任务进度到服务端，方便换电脑或下次继续"
-              >
-                {saveFeedback || '保存进度'}
-              </button>
-            )}
+          <button
+            type="button"
+            className={`fn-rail-btn ${showSettings ? 'active' : ''}`}
+            data-label="系统设置与模型缓存"
+            onClick={() => setShowSettings(true)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z" />
+            </svg>
+          </button>
 
-            {/* My Tasks & Migration Drawer */}
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowTasks(true)}
-            >
-              我的任务
-            </button>
+          <div className="fn-rail-divider" />
 
-            {/* User badge */}
+          <button
+            type="button"
+            className="fn-rail-btn"
+            data-label={`退出登录 (${user?.username || ''})`}
+            onClick={handleLogout}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      {/* ── Right Soft-Matter Workspace ── */}
+      <div className="fn-workspace">
+        {/* Sticky Floating Liquid Frosted Glass Header */}
+        <header className="fn-topbar-wrap">
+          <div className="fn-topbar-glass">
+            {/* Row 1: Identity + Status & Quick Actions */}
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 6,
-                padding: '4px 10px',
-                background: 'var(--gray-100)',
-                borderRadius: 6,
-                fontSize: 12,
-                fontWeight: 500,
-                color: 'var(--gray-600)',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
               }}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
-              {user?.username}
-              {user?.role === 'admin' && (
+              {/* Brand Identity */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span
                   style={{
-                    fontSize: 10,
-                    fontWeight: 600,
-                    padding: '1px 5px',
-                    background: 'var(--gray-900)',
-                    color: '#fff',
-                    borderRadius: 4,
-                    letterSpacing: '0.03em',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    letterSpacing: '-0.03em',
+                    color: 'var(--obsidian)',
                   }}
                 >
-                  ADMIN
+                  CV Auto Trainer
                 </span>
-              )}
-            </div>
+                <span className="fn-eyebrow" style={{ paddingLeft: 8, borderLeft: '1px solid rgba(24,32,48,0.12)' }}>
+                  VISION OPS WORKBENCH
+                </span>
+              </div>
 
-            {/* Settings */}
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowSettings(true)}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z" />
-              </svg>
-              设置
-            </button>
-
-            {/* Logout */}
-            <button
-              className="btn btn-sm"
-              style={{
-                background: 'transparent',
-                color: 'var(--gray-400)',
-                border: 'none',
-                padding: '6px 8px',
-                fontSize: 12,
-              }}
-              onClick={handleLogout}
-              title="退出登录"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        {/* Workflow Pipeline */}
-        <div
-          style={{
-            maxWidth: 1100,
-            margin: '0 auto',
-            padding: '0 24px 12px',
-            overflowX: 'auto',
-          }}
-        >
-          <nav className="workflow-nav" style={{ display: 'inline-flex', minWidth: '100%' }}>
-            {visibleStages.map((s, i) => {
-              const isActive = s.key === stage
-              const isCompleted = activeIndex > i || completedStages.includes(s.key)
-              const isLast = i === visibleStages.length - 1
-              const canJump = Boolean(taskId) && (isCompleted || isActive)
-
-              return (
-                <div key={s.key} className="flex items-center">
-                  <div
-                    className={`workflow-step ${isActive ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
-                    style={{ fontWeight: isActive ? 600 : 400, cursor: canJump ? 'pointer' : 'default' }}
-                    onClick={() => { if (canJump && !isActive) setStage(s.key) }}
-                    title={canJump ? `切换到：${s.label}` : s.label}
+              {/* Right Controls */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {gpuInfo && (
+                  <button
+                    onClick={() => refreshHardware(true)}
+                    title={gpuInfo.warning || `点击刷新算力状态 · PyTorch ${gpuInfo.torchVersion || ''}`}
+                    className={
+                      gpuInfo.cudaMismatch
+                        ? 'badge badge-red'
+                        : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
+                          ? 'badge badge-volt'
+                          : 'badge'
+                    }
+                    style={{
+                      cursor: 'pointer',
+                      border: 'none',
+                      padding: '5px 11px',
+                      background: gpuInfo.cudaMismatch
+                        ? undefined
+                        : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
+                          ? undefined
+                          : 'rgba(245, 158, 11, 0.14)',
+                      color: gpuInfo.cudaMismatch
+                        ? undefined
+                        : gpuInfo.device === 'cuda' || gpuInfo.device === 'mps'
+                          ? undefined
+                          : '#92400e',
+                    }}
                   >
-                    <div
-                      className="workflow-step-dot"
+                    <span
                       style={{
                         width: 6,
                         height: 6,
                         borderRadius: '50%',
-                        background: isActive ? '#fff' : isCompleted ? s.accent : 'var(--gray-300)',
-                        boxShadow: isActive ? '0 0 0 2px rgba(255,255,255,0.3)' : 'none',
-                        flexShrink: 0,
-                        transition: 'all 0.2s ease',
+                        background: 'currentColor',
                       }}
                     />
-                    {s.label}
-                  </div>
-                  {!isLast && (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke={isCompleted ? 'var(--gray-300)' : 'var(--gray-200)'}
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      style={{ flexShrink: 0, margin: '0 2px' }}
+                    {gpuInfo.cudaMismatch
+                      ? 'CUDA 未启用（显卡闲置）'
+                      : gpuInfo.device === 'cuda'
+                        ? `GPU · ${gpuInfo.name || 'CUDA'} (${gpuInfo.totalMemoryGB || '?'}GB)`
+                        : gpuInfo.device === 'mps'
+                          ? `MPS (${gpuInfo.totalMemoryGB || '?'}GB)`
+                          : 'CPU 算力模式'}
+                  </button>
+                )}
+
+                {taskId && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleManualSave}
+                    title="保存当前任务进度到服务端，方便换电脑或下次继续"
+                  >
+                    {saveFeedback || '保存进度'}
+                  </button>
+                )}
+
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowTasks(true)}
+                >
+                  我的任务
+                </button>
+
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowSettings(true)}
+                >
+                  设置
+                </button>
+
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 10px',
+                    background: 'rgba(23, 27, 32, 0.06)',
+                    borderRadius: 999,
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: 'var(--gray-600)',
+                  }}
+                >
+                  <span>{user?.username}</span>
+                  {user?.role === 'admin' && (
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        padding: '1px 6px',
+                        background: 'var(--obsidian)',
+                        color: 'var(--neon-volt)',
+                        borderRadius: 999,
+                        letterSpacing: '0.04em',
+                      }}
                     >
-                      <path d="M9 18l6-6-6-6" />
-                    </svg>
+                      ADMIN
+                    </span>
                   )}
                 </div>
-              )
-            })}
-          </nav>
-        </div>
-      </header>
 
-      {/* ── Main Content ── */}
-      <main style={{ padding: '32px 24px 64px' }}>
-        <div style={{ maxWidth: 960, margin: '0 auto' }}>
-          {gpuInfo?.cudaMismatch && gpuInfo.warning && (
-            <div style={{
-              marginBottom: 20,
-              padding: '12px 16px',
-              borderRadius: 10,
-              background: 'rgba(239,68,68,0.08)',
-              border: '1px solid rgba(239,68,68,0.35)',
-              color: '#b91c1c',
-              fontSize: 13,
-              lineHeight: 1.6,
-            }}>
-              <strong>⚠️ 显卡未生效告警：</strong>{gpuInfo.warning}
+                <button
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '5px 8px', color: 'var(--gray-500)' }}
+                  onClick={handleLogout}
+                  title="退出登录"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                </button>
+              </div>
             </div>
-          )}
-          <div key={stage} className="animate-fade-in">
-            {stage === 'upload' && <Upload />}
-            {stage === 'intent_confirm' && <IntentConfirm />}
-            {stage === 'algorithm_plan' && <AlgorithmPlan />}
-            {stage === 'environment' && <EnvironmentPrep />}
-            {stage === 'manual_annotation' && <ManualAnnotation />}
-            {stage === 'seed_training' && <SeedTraining />}
-            {stage === 'review_auto_labels' && <ReviewAutoLabels />}
-            {stage === 'labeling' && <LabelingProgress />}
-            {stage === 'augment' && <AugmentConfig />}
-            {stage === 'review' && <ReviewSamples />}
-            {stage === 'offline_validation' && <OfflineValidation />}
-            {stage === 'train_config' && <TrainConfig />}
-            {stage === 'training' && <TrainingMonitor />}
-            {stage === 'video_inference' && <VideoInferenceDemo />}
-            {stage === 'delivery' && <Delivery />}
+
+            {/* Row 2: Capsule Workflow Stepper */}
+            <div style={{ overflowX: 'auto' }}>
+              <nav className="workflow-nav" style={{ display: 'inline-flex', minWidth: '100%' }}>
+                {visibleStages.map((s, i) => {
+                  const isActive = s.key === stage
+                  const isCompleted = activeIndex > i || completedStages.includes(s.key)
+                  const isLast = i === visibleStages.length - 1
+                  const canJump = Boolean(taskId) && (isCompleted || isActive)
+
+                  return (
+                    <div key={s.key} className="flex items-center">
+                      <div
+                        className={`workflow-step ${isActive ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
+                        style={{ cursor: canJump ? 'pointer' : 'default' }}
+                        onClick={() => { if (canJump && !isActive) setStage(s.key) }}
+                        title={canJump ? `切换到：${s.label}` : s.label}
+                      >
+                        <div className="workflow-step-dot" />
+                        {s.label}
+                      </div>
+                      {!isLast && (
+                        <svg
+                          width="11"
+                          height="11"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke={isCompleted ? 'rgba(55, 99, 192, 0.45)' : 'rgba(127, 136, 153, 0.35)'}
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={{ flexShrink: 0, margin: '0 1px' }}
+                        >
+                          <path d="M9 18l6-6-6-6" />
+                        </svg>
+                      )}
+                    </div>
+                  )
+                })}
+              </nav>
+            </div>
           </div>
+        </header>
+
+        {/* ── Main Content ── */}
+        <main style={{ flex: 1, padding: '26px 24px 72px' }}>
+          <div style={{ maxWidth: 1020, margin: '0 auto' }}>
+            {gpuInfo?.cudaMismatch && gpuInfo.warning && (
+              <div
+                style={{
+                  marginBottom: 20,
+                  padding: '12px 16px',
+                  borderRadius: 14,
+                  background: 'rgba(229, 83, 61, 0.10)',
+                  border: '1px solid rgba(229, 83, 61, 0.30)',
+                  color: '#b8321e',
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                }}
+              >
+                <strong>⚠️ 显卡未生效告警：</strong>{gpuInfo.warning}
+              </div>
+            )}
+            <div key={stage} className="animate-fade-in">
+              {stage === 'upload' && <Upload />}
+              {stage === 'intent_confirm' && <IntentConfirm />}
+              {stage === 'algorithm_plan' && <AlgorithmPlan />}
+              {stage === 'environment' && <EnvironmentPrep />}
+              {stage === 'manual_annotation' && <ManualAnnotation />}
+              {stage === 'seed_training' && <SeedTraining />}
+              {stage === 'review_auto_labels' && <ReviewAutoLabels />}
+              {stage === 'labeling' && <LabelingProgress />}
+              {stage === 'augment' && <AugmentConfig />}
+              {stage === 'review' && <ReviewSamples />}
+              {stage === 'offline_validation' && <OfflineValidation />}
+              {stage === 'train_config' && <TrainConfig />}
+              {stage === 'training' && <TrainingMonitor />}
+              {stage === 'video_inference' && <VideoInferenceDemo />}
+              {stage === 'delivery' && <Delivery />}
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {/* ── Fieldnote Rail Phase Popover ── */}
+      {openRailGroup && (() => {
+        const meta = RAIL_GROUPS.find((g) => g.key === openRailGroup)!
+        const groupStages = visibleStages
+          .map((s, idx) => ({ ...s, idx }))
+          .filter((s) => s.group === openRailGroup)
+        const anyUnlocked = groupStages.some((s) => canAccessStage(s.key, s.idx))
+        return (
+          <>
+            <div
+              style={{ position: 'fixed', top: 0, right: 0, bottom: 0, left: 68, zIndex: 115 }}
+              onClick={() => setOpenRailGroup(null)}
+            />
+            <div
+              className="fn-glass-modal animate-fade-in-scale"
+              style={{
+                position: 'fixed',
+                left: 80,
+                top: 72,
+                width: 288,
+                zIndex: 140,
+                padding: 16,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+                <div>
+                  <div className="fn-eyebrow" style={{ marginBottom: 2 }}>WORKFLOW PHASE</div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--obsidian)' }}>{meta.title}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--gray-500)', marginTop: 2, lineHeight: 1.45 }}>{meta.desc}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 15 }}
+                  onClick={() => setOpenRailGroup(null)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {groupStages.map((s) => {
+                  const isCurrent = s.key === stage
+                  const isUnlocked = canAccessStage(s.key, s.idx)
+                  const isDone = activeIndex > s.idx || completedStages.includes(s.key)
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => {
+                        if (isUnlocked) {
+                          setStage(s.key)
+                          setOpenRailGroup(null)
+                        } else {
+                          showNotice(`「${s.label}」需先完成前置流程，或在「我的任务」恢复已有任务`)
+                        }
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: 12,
+                        border: isCurrent
+                          ? '1px solid rgba(23,27,32,0.2)'
+                          : '1px solid rgba(255,255,255,0.75)',
+                        background: isCurrent
+                          ? 'var(--obsidian)'
+                          : isUnlocked
+                            ? 'rgba(255,255,255,0.88)'
+                            : 'rgba(230,234,241,0.55)',
+                        color: isCurrent
+                          ? '#f4f6fa'
+                          : isUnlocked
+                            ? 'var(--obsidian)'
+                            : 'var(--gray-400)',
+                        fontSize: 13,
+                        fontWeight: isCurrent ? 600 : 500,
+                        cursor: isUnlocked ? 'pointer' : 'not-allowed',
+                        textAlign: 'left',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: isCurrent
+                              ? 'var(--neon-volt)'
+                              : isDone
+                                ? 'var(--cobalt)'
+                                : 'var(--gray-300)',
+                            boxShadow: isCurrent ? '0 0 8px var(--neon-volt-glow)' : 'none',
+                          }}
+                        />
+                        {s.label}
+                      </span>
+                      <span style={{ fontSize: 11, opacity: isCurrent ? 0.9 : 0.75 }}>
+                        {isCurrent ? '当前' : isDone ? '可跳转 →' : '未解锁'}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {!anyUnlocked && (
+                <div
+                  style={{
+                    marginTop: 12,
+                    padding: '10px 11px',
+                    borderRadius: 12,
+                    background: 'rgba(55, 99, 192, 0.08)',
+                    border: '1px solid rgba(55, 99, 192, 0.18)',
+                    fontSize: 11.5,
+                    color: 'var(--gray-600)',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <div>{taskId ? '当前任务尚未推进到此阶段，完成前置步骤后将自动解锁。' : '当前尚未创建任务，可先在「需求录入」上传素材，或直接恢复历史任务：'}</div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-cobalt btn-sm"
+                      onClick={() => {
+                        setOpenRailGroup(null)
+                        setShowTasks(true)
+                      }}
+                    >
+                      打开「我的任务」
+                    </button>
+                    {stage !== 'upload' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setOpenRailGroup(null)
+                          setStage('upload')
+                        }}
+                      >
+                        去需求录入
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )
+      })()}
+
+      {/* ── Floating Rail Notice Toast ── */}
+      {railToast && (
+        <div
+          className="fn-glass-panel animate-fade-in"
+          style={{
+            position: 'fixed',
+            bottom: 24,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 250,
+            padding: '10px 18px',
+            borderRadius: 999,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: 'var(--obsidian)',
+            background: 'rgba(255, 255, 255, 0.94)',
+          }}
+        >
+          <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--neon-volt)', boxShadow: '0 0 8px var(--neon-volt-glow)' }} />
+          {railToast}
         </div>
-      </main>
+      )}
 
       {/* ── Settings Modal ── */}
       {showSettings && (

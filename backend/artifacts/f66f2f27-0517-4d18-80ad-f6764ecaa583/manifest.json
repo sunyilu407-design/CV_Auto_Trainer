@@ -1,0 +1,31 @@
+{
+  "task_id": "f66f2f27-0517-4d18-80ad-f6764ecaa583",
+  "bundle_version": "v1",
+  "artifacts": {},
+  "model_pipeline": [],
+  "files": [
+    "pipeline.json",
+    "manifest.json",
+    "README.md",
+    "INTEGRATION_API.md",
+    "run_pipeline.py",
+    "run_video.py",
+    "serve_runtime.py",
+    "cameras.example.json",
+    "requirements_runtime.txt",
+    "Dockerfile.runtime",
+    "start_runtime.sh",
+    "start_runtime.bat",
+    "sample_input.json",
+    "sample_output.json",
+    "pipeline/__init__.py",
+    "pipeline/frame_adapter.py",
+    "pipeline/tracking_runtime.py",
+    "pipeline/event_engine.py",
+    "pipeline/runtime_session.py",
+    "pipeline/ocr_runtime.py",
+    "pipeline/signal_dispatcher.py",
+    "pipeline/edge_runtime_server.py",
+    "runtime_support.py"
+  ]
+}

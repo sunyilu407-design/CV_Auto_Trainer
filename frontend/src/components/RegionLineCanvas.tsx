@@ -183,17 +183,12 @@ export default function RegionLineCanvas({
       )}
 
       <div
+        className="fn-viewport-dark"
         style={{
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 9',
           maxHeight: 380,
-          borderRadius: 8,
-          overflow: 'hidden',
-          border: '1px solid var(--gray-200)',
-          background: imageSrc
-            ? '#0f172a'
-            : 'linear-gradient(135deg, #f8fafc 0%, #eef2f7 100%)',
           userSelect: 'none',
         }}
       >
@@ -211,7 +206,7 @@ export default function RegionLineCanvas({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: 'var(--gray-400)',
+              color: 'rgba(226, 232, 242, 0.56)',
               fontSize: 12,
               pointerEvents: 'none',
             }}
@@ -238,7 +233,7 @@ export default function RegionLineCanvas({
         >
           {/* 轻网格线（无底图时辅助对齐） */}
           {!imageSrc && (
-            <g stroke="#cbd5e1" strokeWidth="1" strokeDasharray="4 4" opacity="0.55">
+            <g stroke="rgba(226,232,242,0.16)" strokeWidth="1" strokeDasharray="4 4">
               <line x1="250" y1="0" x2="250" y2="600" />
               <line x1="500" y1="0" x2="500" y2="600" />
               <line x1="750" y1="0" x2="750" y2="600" />

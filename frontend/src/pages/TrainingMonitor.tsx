@@ -187,57 +187,74 @@ export default function TrainingMonitor() {
       </div>
 
       {/* Progress Card */}
-      <div className="card-section" style={{ marginBottom: 16 }}>
+      <div className="card-section" style={{ marginBottom: 18 }}>
         {/* Progress header */}
-        <div className="flex justify-between items-center mb-6">
+        <div className="flex justify-between items-center mb-4">
           <div>
-            <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 2 }}>训练进度</h2>
-            <p style={{ fontSize: 12, color: 'var(--gray-400)' }}>
-              {trainConfig.trainMode === 'local' ? '本机 GPU' : settings.cloudProvider === 'autodl' ? 'AutoDL 云端' : 'SSH 云端'}
+            <div className="fn-eyebrow" style={{ marginBottom: 3 }}>LIVE TELEMETRY · TRAINING RUN</div>
+            <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 2, color: 'var(--obsidian)' }}>训练进度</h2>
+            <p style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+              {trainConfig.trainMode === 'local' ? '本机 GPU / 算力节点' : settings.cloudProvider === 'autodl' ? 'AutoDL 云端' : 'SSH 云端'}
             </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
-            <span style={{ fontSize: 36, fontWeight: 700, color: 'var(--gray-900)', letterSpacing: '-2px' }}>{progressPercent}</span>
-            <span style={{ fontSize: 20, color: 'var(--gray-400)' }}>%</span>
+            <span className="text-display" style={{ fontSize: 42, color: 'var(--obsidian)' }}>{progressPercent}</span>
+            <span style={{ fontSize: 18, fontWeight: 600, color: 'var(--gray-400)' }}>%</span>
+          </div>
+        </div>
+
+        {/* Fieldnote 24-Slot Segmented Run Stripes */}
+        <div style={{ marginBottom: 16 }}>
+          <div className="fn-stripes" aria-label={`训练进度 ${progressPercent}%`}>
+            {Array.from({ length: 24 }).map((_, idx) => {
+              const filledCount = Math.round((progressPercent / 100) * 24)
+              const cls =
+                idx < filledCount - 1
+                  ? 'fn-stripe is-done'
+                  : idx === filledCount - 1 && filledCount > 0
+                    ? 'fn-stripe is-active'
+                    : 'fn-stripe'
+              return <span key={idx} className={cls} />
+            })}
           </div>
         </div>
 
         {/* Animated progress bar */}
-        <div className="progress-bar" style={{ height: 8, borderRadius: 4, marginBottom: 24 }}>
+        <div className="progress-bar" style={{ height: 6, marginBottom: 22 }}>
           <div
             className="progress-bar-fill animated"
-            style={{ width: `${progressPercent}%`, background: 'linear-gradient(90deg, var(--develop-blue), var(--preview-pink))' }}
+            style={{ width: `${progressPercent}%` }}
           />
         </div>
 
         {/* Metrics */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 24 }}>
+        <div className="grid-3">
           <div className="metric-card">
             <span className="metric-label">当前 Epoch</span>
-            <span className="metric-value" style={{ fontSize: 28 }}>
+            <span className="metric-value">
               {trainingProgress?.currentEpoch ?? 0}
-              <span style={{ fontSize: 14, color: 'var(--gray-400)', fontWeight: 400, marginLeft: 4 }}>/ {trainingProgress?.totalEpochs ?? trainConfig.epochs}</span>
+              <span style={{ fontSize: 14, color: 'var(--gray-400)', fontWeight: 500, marginLeft: 4 }}>/ {trainingProgress?.totalEpochs ?? trainConfig.epochs}</span>
             </span>
           </div>
           <div className="metric-card">
-            <span className="metric-label">mAP50</span>
-            <span className="metric-value" style={{ fontSize: 28 }}>
+            <span className="metric-label">mAP50 精度</span>
+            <span className="metric-value">
               {mapValue}
-              <span style={{ fontSize: 14, color: 'var(--gray-400)', fontWeight: 400, marginLeft: 2 }}>%</span>
+              <span style={{ fontSize: 14, color: 'var(--gray-400)', fontWeight: 500, marginLeft: 2 }}>%</span>
             </span>
           </div>
           <div className="metric-card">
-            <span className="metric-label">训练模式</span>
-            <span className="metric-value" style={{ fontSize: 16, marginTop: 6 }}>
+            <span className="metric-label">执行节点</span>
+            <span className="metric-value" style={{ fontSize: 16, marginTop: 8 }}>
               {trainConfig.trainMode === 'local' ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--develop-blue)" strokeWidth="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--cobalt)" strokeWidth="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                   本地 GPU
                 </span>
               ) : (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--preview-pink)" strokeWidth="2"><path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/></svg>
-                  云端
+                  云端集群
                 </span>
               )}
             </span>
@@ -330,12 +347,14 @@ export default function TrainingMonitor() {
           {previewResults.length > 0 && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 16 }}>
               {previewResults.map((result) => (
-                <div key={result.imageName} style={{ border: '1px solid var(--gray-100)', borderRadius: 10, overflow: 'hidden' }}>
-                  <img
-                    src={`data:image/jpeg;base64,${result.imageBase64}`}
-                    alt={result.imageName}
-                    style={{ width: '100%', height: 200, objectFit: 'cover', display: 'block' }}
-                  />
+                <div key={result.imageName} style={{ border: '1px solid rgba(255,255,255,0.85)', borderRadius: 16, overflow: 'hidden', background: 'rgba(255,255,255,0.9)', boxShadow: '0 6px 18px rgba(24,32,48,0.06)' }}>
+                  <div className="fn-viewport-dark" style={{ borderRadius: 0 }}>
+                    <img
+                      src={`data:image/jpeg;base64,${result.imageBase64}`}
+                      alt={result.imageName}
+                      style={{ width: '100%', height: 200, objectFit: 'contain', display: 'block' }}
+                    />
+                  </div>
                   <div style={{ padding: '10px 12px' }}>
                     <div style={{ fontSize: 11, color: 'var(--gray-500)', marginBottom: 6, fontWeight: 500 }}>
                       {result.imageName}

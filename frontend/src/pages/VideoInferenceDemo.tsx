@@ -167,11 +167,34 @@ export default function VideoInferenceDemo() {
 
           {currentFrame && (
             <div>
-              <img
-                src={`data:image/jpeg;base64,${currentFrame.frame_b64}`}
-                alt={`帧 ${currentFrame.frame_idx}`}
-                style={{ width: '100%', maxHeight: 480, objectFit: 'contain', borderRadius: 8, background: '#000' }}
-              />
+              <div className="fn-viewport-dark" style={{ position: 'relative' }}>
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 10,
+                    left: 12,
+                    zIndex: 2,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '3px 10px',
+                    borderRadius: 999,
+                    background: 'rgba(23, 27, 32, 0.78)',
+                    border: '1px solid rgba(255, 255, 255, 0.14)',
+                    fontSize: 11,
+                    fontFamily: 'var(--font-mono)',
+                    color: '#e5ebf5',
+                  }}
+                >
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--neon-volt)' }} />
+                  FRAME #{currentFrame.frame_idx} · {(currentFrame.timestamp_ms / 1000).toFixed(1)}s
+                </div>
+                <img
+                  src={`data:image/jpeg;base64,${currentFrame.frame_b64}`}
+                  alt={`帧 ${currentFrame.frame_idx}`}
+                  style={{ width: '100%', maxHeight: 480, objectFit: 'contain', display: 'block' }}
+                />
+              </div>
               <div style={{ marginTop: 12, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                 <div style={{ fontSize: 11, color: 'var(--gray-500)' }}>
                   时间 {(currentFrame.timestamp_ms / 1000).toFixed(1)}s · 帧 #{currentFrame.frame_idx}
@@ -271,14 +294,14 @@ export default function VideoInferenceDemo() {
         </div>
       )}
 
-      {/* Actions */}
-      <div className="flex gap-3 mt-8">
+      {/* Glass Connect Floating Action Bar */}
+      <div className="fn-floating-bar mt-8" style={{ flexWrap: 'wrap' }}>
         <button
-          className="btn btn-primary"
+          className="btn btn-cobalt"
           onClick={() => setStage('delivery')}
-          style={{ padding: '10px 24px', fontWeight: 600 }}
+          style={{ padding: '10px 26px', fontWeight: 600 }}
         >
-          查看交付物
+          查看交付物与部署包 →
         </button>
         <button
           className="btn btn-secondary"

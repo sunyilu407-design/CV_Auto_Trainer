@@ -15,6 +15,7 @@ import gc
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Optional, Callable
 
@@ -141,6 +142,15 @@ class LocateAnythingAdapter:
         
         with gpu_stage("locate_anything_load", required_gb=REQUIRED_VRAM_GB):
             try:
+                # 自动将项目内的 Eagle-main/Embodied 加入 sys.path，免去手动配置 PYTHONPATH
+                project_root = Path(__file__).resolve().parents[2]
+                for cand in (
+                    project_root / "Eagle-main" / "Embodied",
+                    project_root.parent / "Eagle-main" / "Embodied",
+                ):
+                    if cand.is_dir() and str(cand) not in sys.path:
+                        sys.path.insert(0, str(cand))
+
                 from locateanything_worker import LocateAnythingWorker
                 from utils.model_store import resolve_hf_repo_dir
 
@@ -152,7 +162,8 @@ class LocateAnythingAdapter:
 
                 self._worker = LocateAnythingWorker(
                     load_source,
-                    torch_dtype=self._get_torch_dtype(),
+                    device=self._device,
+                    dtype=self._get_torch_dtype(),
                 )
                 
                 self._loaded = True

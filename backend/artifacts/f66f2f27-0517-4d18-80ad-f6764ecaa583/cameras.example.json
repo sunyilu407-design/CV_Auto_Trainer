@@ -1,0 +1,30 @@
+[
+  {
+    "camera_id": "bay_01",
+    "source": "rtsp://admin:password@192.168.1.101:554/stream1",
+    "regions": [
+      {
+        "region_id": "primary_region",
+        "name": "主监测区域",
+        "source": "user_defined",
+        "required": true,
+        "shape": "rectangle"
+      }
+    ],
+    "lines": []
+  },
+  {
+    "camera_id": "bay_02",
+    "source": "rtsp://admin:password@192.168.1.102:554/stream1",
+    "regions": [
+      {
+        "region_id": "primary_region",
+        "name": "主监测区域",
+        "source": "user_defined",
+        "required": true,
+        "shape": "rectangle"
+      }
+    ],
+    "lines": []
+  }
+]

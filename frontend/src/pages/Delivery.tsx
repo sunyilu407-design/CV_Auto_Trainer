@@ -298,19 +298,19 @@ export default function Delivery() {
   return (
     <div>
       {/* Page Header */}
-      <div className="page-header" style={{ marginBottom: 32 }}>
-        <div className="flex items-center gap-3 mb-4">
-          <div style={{ width: 48, height: 48, borderRadius: 12, background: 'linear-gradient(135deg, #16a34a, #15803d)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 12px rgba(22,163,74,0.3)' }}>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      <div className="page-header" style={{ marginBottom: 26 }}>
+        <div className="flex items-center gap-3 mb-3">
+          <div style={{ width: 48, height: 48, borderRadius: 16, background: 'linear-gradient(145deg, #252b34 0%, #171b20 100%)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 10px 24px rgba(23,27,32,0.22), inset 0 1px 0 rgba(255,255,255,0.16)' }}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d9f55b" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="20 6 9 17 4 12"/>
             </svg>
           </div>
           <div>
-            <div className="badge badge-green mb-2" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Training Complete</div>
-            <h1 className="page-title" style={{ marginBottom: 0 }}>模型交付</h1>
+            <div className="badge badge-volt mb-2" style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Training Complete · Archived</div>
+            <h1 className="page-title" style={{ marginBottom: 0 }}>模型交付与现场对接</h1>
           </div>
         </div>
-        <p className="page-subtitle">恭喜！模型训练完成，下载所需格式的模型文件</p>
+        <p className="page-subtitle">权重已自动留存归档，可一键导出边缘微服务与第三方信号对接部署包</p>
       </div>
 
       {/* Quality Gate Panel */}
@@ -331,18 +331,23 @@ export default function Delivery() {
 
       {/* Success Banner */}
       <div style={{
-        background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)',
-        border: '1px solid #bbf7d0', borderRadius: 12,
-        padding: '16px 20px', marginBottom: 24,
-        display: 'flex', alignItems: 'center', gap: 12,
+        background: 'linear-gradient(145deg, #1e242d 0%, #171b20 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.12)',
+        borderRadius: 18,
+        padding: '16px 20px',
+        marginBottom: 22,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+        boxShadow: '0 12px 28px rgba(18, 22, 28, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.10)',
       }}>
-        <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#16a34a', flexShrink: 0, animation: 'pulse 2s ease-in-out infinite' }} />
+        <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'var(--neon-volt)', boxShadow: '0 0 12px var(--neon-volt-glow)', flexShrink: 0 }} />
         <div>
-          <p style={{ fontSize: 14, color: '#15803d', margin: 0, fontWeight: 600 }}>
+          <p style={{ fontSize: 14, color: '#f4f6fa', margin: 0, fontWeight: 600 }}>
             模型训练已成功完成，并已自动在系统永久留存归档！
           </p>
-          <p style={{ fontSize: 12, color: '#166534', margin: '3px 0 0' }}>
-            即使本地导出的权重丢失，也可随时打开右上角「我的任务」找回历史版本、重新下载部署包，或拖入现场 `hard_samples/` 难例做增量微调。
+          <p style={{ fontSize: 12, color: 'rgba(226, 232, 242, 0.72)', margin: '3px 0 0' }}>
+            即使本地导出的权重丢失，也可随时打开左侧/顶部「我的任务」找回历史版本、重新下载部署包，或拖入现场 `hard_samples/` 难例做增量微调。
           </p>
         </div>
       </div>
@@ -525,32 +530,35 @@ export default function Delivery() {
         <TrainingHistory />
       </div>
 
-      {/* Actions */}
-      <div className="flex gap-3" style={{ flexWrap: 'wrap' }}>
-        <button
-          className="btn btn-primary"
-          onClick={handleIncremental}
-          style={{ padding: '10px 24px', fontWeight: 600, borderColor: '#f59e0b', background: '#f59e0b' }}
-          title="上传新的 badcase 图片，基于当前模型增量微调"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          追加数据 & 增量训练
-        </button>
-        <button className="btn btn-primary" onClick={reset} style={{ padding: '10px 24px', fontWeight: 600 }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-          开始新任务
-        </button>
-        <button className="btn btn-secondary" onClick={async () => {
-          if (!taskId) return
-          try { const cloned = await taskApi.clone(taskId); alert(`任务已克隆：${cloned.name} (ID: ${cloned.id})`) }
-          catch (e) { alert(`克隆失败: ${e}`) }
-        }} disabled={!taskId} style={{ padding: '10px 20px' }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-          克隆任务
-        </button>
-        <button className="btn btn-secondary" onClick={() => window.location.reload()} style={{ padding: '10px 20px' }}>
-          刷新页面
-        </button>
+      {/* Glass Connect Floating Action Capsule Bar */}
+      <div className="fn-floating-bar" style={{ flexWrap: 'wrap' }}>
+        <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-volt"
+            onClick={handleIncremental}
+            title="上传新的 badcase 图片，基于当前模型增量微调"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            追加数据 & 增量训练
+          </button>
+          <button className="btn btn-primary" onClick={reset}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+            开始新任务
+          </button>
+        </div>
+        <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary btn-sm" onClick={async () => {
+            if (!taskId) return
+            try { const cloned = await taskApi.clone(taskId); alert(`任务已克隆：${cloned.name} (ID: ${cloned.id})`) }
+            catch (e) { alert(`克隆失败: ${e}`) }
+          }} disabled={!taskId} style={{ padding: '8px 16px' }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+            克隆任务
+          </button>
+          <button className="btn btn-secondary btn-sm" onClick={() => window.location.reload()} style={{ padding: '8px 16px' }}>
+            刷新页面
+          </button>
+        </div>
       </div>
     </div>
   )

@@ -124,28 +124,28 @@ export default function SettingsPanel({ onClose }: Props) {
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'hsla(0, 0%, 0%, 0.4)',
-        backdropFilter: 'blur(4px)',
-        WebkitBackdropFilter: 'blur(4px)',
+        background: 'rgba(19, 24, 34, 0.36)',
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 1000,
+        padding: 16,
         animation: 'fadeIn 0.15s ease-out',
       }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
       <div
+        className="fn-glass-modal"
         style={{
-          background: '#fff',
-          borderRadius: 12,
-          width: 560,
-          maxHeight: '85vh',
+          width: 590,
+          maxWidth: '100%',
+          maxHeight: '86vh',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           position: 'relative',
-          boxShadow: '0 20px 60px rgba(0,0,0,0.15), 0 0 0 1px rgba(0,0,0,0.05)',
           animation: 'fadeInScale 0.2s ease-out',
         }}
       >
@@ -211,60 +211,67 @@ export default function SettingsPanel({ onClose }: Props) {
         {/* Header */}
         <div
           style={{
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--gray-100)',
+            padding: '18px 22px 12px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
           }}
         >
-          <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0, letterSpacing: '-0.3px' }}>设置</h2>
+          <div>
+            <div className="fn-eyebrow" style={{ marginBottom: 2 }}>SYSTEM CONFIGURATION</div>
+            <h2 style={{ fontSize: 17, fontWeight: 700, margin: 0, color: 'var(--obsidian)' }}>系统设置</h2>
+          </div>
           <button
             onClick={onClose}
+            className="btn btn-secondary btn-sm"
             style={{
-              background: 'var(--gray-100)',
-              border: 'none',
-              borderRadius: 6,
-              width: 28,
-              height: 28,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              color: 'var(--gray-600)',
+              width: 30,
+              height: 30,
+              padding: 0,
               fontSize: 16,
-              transition: 'all 0.15s ease',
             }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--gray-200)' }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'var(--gray-100)' }}
           >
             ×
           </button>
         </div>
 
-        {/* Tabs */}
-        <div style={{ display: 'flex', borderBottom: '1px solid var(--gray-100)', padding: '0 20px' }}>
-          {tabs.map(({ key, label }) => (
-            <button
-              key={key}
-              onClick={() => setActiveTab(key)}
-              style={{
-                flex: 1,
-                padding: '12px 8px',
-                background: 'none',
-                border: 'none',
-                borderBottom: `2px solid ${activeTab === key ? 'var(--gray-900)' : 'transparent'}`,
-                color: activeTab === key ? 'var(--gray-900)' : 'var(--gray-400)',
-                fontWeight: activeTab === key ? 600 : 400,
-                fontSize: 13,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                marginBottom: -1,
-              }}
-            >
-              {label}
-            </button>
-          ))}
+        {/* Capsule Glass Tabs */}
+        <div style={{ padding: '0 22px 14px', borderBottom: '1px solid rgba(24, 32, 48, 0.08)' }}>
+          <div
+            style={{
+              display: 'flex',
+              gap: 4,
+              padding: 4,
+              borderRadius: 999,
+              background: 'rgba(220, 225, 234, 0.7)',
+              border: '1px solid rgba(255, 255, 255, 0.72)',
+            }}
+          >
+            {tabs.map(({ key, label }) => {
+              const isActive = activeTab === key
+              return (
+                <button
+                  key={key}
+                  onClick={() => setActiveTab(key)}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: 999,
+                    background: isActive ? 'var(--obsidian)' : 'transparent',
+                    border: 'none',
+                    color: isActive ? '#f4f6fa' : 'var(--gray-600)',
+                    fontWeight: isActive ? 600 : 500,
+                    fontSize: 12.5,
+                    cursor: 'pointer',
+                    boxShadow: isActive ? '0 4px 12px rgba(23, 27, 32, 0.20)' : 'none',
+                    transition: 'all 0.16s ease',
+                  }}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
         {/* Content */}
@@ -738,22 +745,22 @@ export default function SettingsPanel({ onClose }: Props) {
         {/* Footer */}
         <div
           style={{
-            padding: '14px 20px',
-            borderTop: '1px solid var(--gray-100)',
+            padding: '14px 22px',
+            borderTop: '1px solid rgba(24, 32, 48, 0.08)',
             display: 'flex',
             gap: 10,
             justifyContent: 'flex-end',
-            background: 'var(--gray-50)',
+            background: 'rgba(255, 255, 255, 0.45)',
           }}
         >
-          <button className="btn btn-secondary" onClick={onClose} style={{ padding: '8px 16px' }}>
+          <button className="btn btn-secondary" onClick={onClose} style={{ padding: '8px 18px' }}>
             取消
           </button>
           <button
-            className="btn btn-primary"
+            className="btn btn-cobalt"
             onClick={handleSave}
             disabled={saving}
-            style={{ padding: '8px 20px' }}
+            style={{ padding: '8px 22px' }}
           >
             {saving ? (
               <>

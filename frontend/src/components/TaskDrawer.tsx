@@ -185,19 +185,20 @@ export default function TaskDrawer({ open, onClose }: TaskDrawerProps) {
         position: 'fixed',
         inset: 0,
         zIndex: 300,
-        background: 'rgba(15, 23, 42, 0.35)',
+        background: 'rgba(19, 24, 34, 0.34)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
         display: 'flex',
         justifyContent: 'flex-end',
       }}
       onClick={onClose}
     >
       <div
+        className="fn-glass-drawer animate-slide-in"
         style={{
           width: '100%',
-          maxWidth: 460,
+          maxWidth: 480,
           height: '100%',
-          background: '#fff',
-          boxShadow: '-8px 0 32px rgba(0,0,0,0.12)',
           display: 'flex',
           flexDirection: 'column',
         }}
@@ -206,24 +207,25 @@ export default function TaskDrawer({ open, onClose }: TaskDrawerProps) {
         {/* Header */}
         <div
           style={{
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--gray-100)',
+            padding: '18px 22px',
+            borderBottom: '1px solid rgba(24, 32, 48, 0.08)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
           }}
         >
           <div>
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: 'var(--gray-900)' }}>我的任务与模型档案</h2>
-            <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--gray-400)' }}>
-              永久留存已训练模型、一键下载部署包，或快速对历史项目回流难例增量微调
+            <div className="fn-eyebrow" style={{ marginBottom: 2 }}>ARCHIVE · CHECKPOINTS</div>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--obsidian)' }}>我的任务与模型档案</h2>
+            <p style={{ margin: '3px 0 0', fontSize: 12, color: 'var(--gray-500)' }}>
+              永久留存已训练模型、一键下载部署包，或对历史项目回流难例增量微调
             </p>
           </div>
           <button className="btn btn-secondary btn-sm" onClick={onClose}>关闭</button>
         </div>
 
         {/* Top actions */}
-        <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--gray-100)', background: 'var(--gray-50)' }}>
+        <div style={{ padding: '14px 22px', borderBottom: '1px solid rgba(24, 32, 48, 0.08)', background: 'rgba(255, 255, 255, 0.45)' }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn btn-primary btn-sm" onClick={handleNewTask}>
               + 新建任务
@@ -316,28 +318,31 @@ export default function TaskDrawer({ open, onClose }: TaskDrawerProps) {
                 <div
                   key={t.id}
                   style={{
-                    padding: 14,
-                    borderRadius: 10,
-                    border: `1px solid ${isCurrent ? 'var(--develop-blue)' : t.has_retained_model ? 'rgba(16,185,129,0.3)' : 'var(--gray-100)'}`,
-                    background: isCurrent ? 'rgba(10,114,239,0.03)' : '#fff',
+                    padding: 15,
+                    borderRadius: 16,
+                    border: `1px solid ${isCurrent ? 'rgba(55, 99, 192, 0.45)' : t.has_retained_model ? 'rgba(43, 56, 4, 0.16)' : 'rgba(255, 255, 255, 0.82)'}`,
+                    background: isCurrent ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 255, 255, 0.78)',
+                    boxShadow: isCurrent
+                      ? '0 8px 22px rgba(55, 99, 192, 0.12), inset 0 1px 0 #fff'
+                      : '0 4px 14px rgba(24, 32, 48, 0.05), inset 0 1px 0 rgba(255,255,255,0.9)',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-900)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--obsidian)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {t.name}
                       </div>
                       {t.scenario_summary && (
-                        <div style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontSize: 11.5, color: 'var(--gray-500)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {t.scenario_summary}
                         </div>
                       )}
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6, fontSize: 11 }}>
-                        <span style={{ padding: '2px 7px', borderRadius: 999, background: 'rgba(10,114,239,0.1)', color: 'var(--develop-blue)', fontWeight: 600 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 7, fontSize: 11 }}>
+                        <span className="badge badge-cobalt" style={{ fontSize: 11, padding: '2px 8px' }}>
                           停在：{stageLabel}
                         </span>
                         {t.has_retained_model && (
-                          <span style={{ padding: '2px 7px', borderRadius: 999, background: 'rgba(16,185,129,0.14)', color: '#047857', fontWeight: 700 }}>
+                          <span className="badge badge-volt" style={{ fontSize: 11, padding: '2px 8px' }}>
                             ✓ 模型已留存{t.retained_version_count ? ` (v${t.retained_version_count})` : ''}
                           </span>
                         )}

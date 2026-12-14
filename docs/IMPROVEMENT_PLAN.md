@@ -62,6 +62,7 @@
 | R3 | 方案页可视化蓝图与交互画布 | `NegotiationChat.tsx`、`RegionLineCanvas.tsx`、`RuleBlueprintEditor.tsx`、`AlgorithmPlan.tsx` | 快捷回复 chips、4 步大白话落地蓝图、多边形 ROI/拌线交互画布、大白话规则编辑卡片、油库模板一键添加、规则沙箱推演与 `pipeline.json` 预览 | ✅ |
 | R4 | 小白一键最佳配置推荐 + 流程体验与视频规则闭环 | `preset_recommender.py`、`POST /recommend-preset`、`SmartPresetCard.tsx`、精简动态步骤条、`Upload.tsx` 自动样图抽帧、`ReviewAutoLabels.tsx` 鉴权修复、`Delivery.tsx` 接受交付、`video_inference.py` + `VideoInferenceDemo.tsx` R1 规则联动与工程包 `run_video.py` | 结合部署设备/需求/真实算力一键同步 6 项全链路配置（保留专家自定义）；视频演示与导出包直接联动多边形 ROI/拌线与 R1 告警事件 | ✅ |
 | D1~D2 | 外部系统信号对接、边缘微服务、模型永久留存与难例回流闭环 | `event_engine.py`（`triggered`/`recovered` 状态恢复）、`signal_dispatcher.py`（Webhook+HMAC / MQTT / 纯 Python Modbus TCP）、`edge_runtime_server.py`（RTSP 重连 / 多路鹤位 / REST / MJPEG / `hard_samples/` 难例收集）、`INTEGRATION_API.md` + `Dockerfile.runtime` + 整包 ZIP、`model_retention.py`、`SignalIntegrationPanel.tsx`、`TaskDrawer.tsx` 难例增量快捷入口 | 完整联锁触发/恢复信号；模型永久归档防丢失；一键整包 ZIP 部署；现场 `hard_samples/` 直接拖回平台增量微调 | ✅ |
+| UI-B | Fieldnote 工作台 + Liquid Glass 液态磨砂玻璃重构 & 前后端实机联调 | `globals.css`、`App.tsx`、`Login.tsx`、`TaskDrawer.tsx`、`SettingsPanel.tsx`、`SmartPresetCard.tsx`、`TrainingMonitor.tsx`、`Delivery.tsx`、`RegionLineCanvas.tsx`、`VideoInferenceDemo.tsx`、`vite.config.ts`（修复 Windows 盘符大小写导致 Rollup 重复打包 Zustand store） | 左侧黑曜石导航栏 + 悬浮液态磨砂玻璃顶栏/抽屉/弹窗 + 深色黑曜石媒体视口 + 24 段训练状态条；实机后端+Worker 11 项联调与 Playwright E2E 全部通过 | ✅ |
 
 ## 已取消
 
@@ -78,4 +79,5 @@
 - 2026-12-10：P3-6a/6b/6c 完成。pytest 48 项、Playwright 5 项通过，tsc 无报错。未在真实 GPU 打标流程和真实浏览器大文件上传中实测。
 - 2026-12-11：修复端到端训练 8 处阻断并实跑打标→增强→划分→训练→下载 `best.pt` 闭环；新增统一离线模型仓库 `models/`、`EnvironmentPrep` 修复、YOLO12 与多任务底座；完成跨机两阶段工作流 M1~M4（CUDA PyTorch 保护、路径可移植、服务端 Checkpoint、「我的任务」抽屉、`.cvproj.zip` 导出导入与无头 `cli.py run-gpu`）。
 - 2026-12-11：完成 AI 需求沟通、方案规划与规则引擎 R1~R3 重构（11 类可执行规则算子 + 油库仓位识别与车辆停稳后轮胎前后三角木专项打磨 + AST 安全沙箱 + 4 步大白话落地蓝图 + 多边形/拌线交互画布 + 规则沙箱推演）。全量 pytest 74 项、tsc、Vite build 与 Playwright 5 项均通过。
+- 2026-12-12：完成方案 B（Fieldnote 完整工作台 + Liquid Glass 液态磨砂玻璃系统）全套前端 UI 重构并执行真实 Backend + Worker + 浏览器前后端联调；联调排查并根治 Windows 盘符大小写导致 Vite/Rollup 重复打包 `authStore`/`settingsStore` 的生产构建隐患（`vite.config.ts` 规范化 `realpathSync.native`），同时优化 1280px 步骤条零溢出与 `<select>` 下拉箭头；11 项实机接口联调、7 项真机浏览器交互验收及 Playwright E2E 5 项全部通过。
 

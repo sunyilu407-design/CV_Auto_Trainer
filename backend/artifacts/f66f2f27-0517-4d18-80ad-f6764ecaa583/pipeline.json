@@ -1,0 +1,167 @@
+{
+  "version": "v1",
+  "rule_engine_version": "v2",
+  "metadata": {
+    "summary": "当「油罐车轮胎(tire)」停稳超过 3 秒后，缺少满足「前后/左右两侧成对放置（如轮胎前后三角木）」的「三角木(wheel_chock)」持续 3 秒 → 触发「车辆停稳后轮胎前后缺少三角木告警」（连续 2 帧防抖，冷却 30 秒）",
+    "scenario_type": "safety_compliance",
+    "confidence": 0.72,
+    "difficulty_level": null,
+    "implementation_steps_zh": [
+      {
+        "step": "1",
+        "title": "视觉模型检测",
+        "detail": "视觉模型实时识别画面中的「油罐车轮胎、三角木」并输出目标框与置信度。"
+      },
+      {
+        "step": "2",
+        "title": "区域/拌线定位",
+        "detail": "划定监测区域：主监测区域"
+      },
+      {
+        "step": "3",
+        "title": "规则与代码计算",
+        "detail": "当「油罐车轮胎(tire)」停稳超过 3 秒后，缺少满足「前后/左右两侧成对放置（如轮胎前后三角木）」的「三角木(wheel_chock)」持续 3 秒 → 触发「车辆停稳后轮胎前后缺少三角木告警」（连续 2 帧防抖，冷却 30 秒）"
+      },
+      {
+        "step": "4",
+        "title": "防抖与告警输出",
+        "detail": "经连续 2 帧命中防抖、告警冷却 30 秒防刷屏后，输出结构化事件 JSON（含抓拍坐标、状态详情与时间戳），支持离线回放与实时流部署。"
+      }
+    ]
+  },
+  "inputs": {
+    "runtime_modes": [
+      "offline",
+      "stream"
+    ]
+  },
+  "detectors": [
+    {
+      "detector_id": "primary_detector",
+      "detector_type": "yolo",
+      "target_classes": [
+        "tire",
+        "wheel_chock"
+      ],
+      "prompt_bindings": {
+        "tire": "truck tire wheel",
+        "wheel_chock": "wheel chock wedge block"
+      }
+    }
+  ],
+  "trackers": [
+    {
+      "tracker_id": "primary_tracker",
+      "tracker_type": "bytetrack",
+      "source_detector_id": "primary_detector"
+    }
+  ],
+  "regions": [
+    {
+      "region_id": "primary_region",
+      "name": "主监测区域",
+      "source": "user_defined",
+      "required": true,
+      "shape": "rectangle"
+    }
+  ],
+  "lines": [],
+  "temporal_windows": [
+    {
+      "constraint_id": "primary_duration",
+      "type": "sustain",
+      "duration_seconds": 3
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "rule_wheel_chock_missing",
+      "rule_type": "co_occurrence_absence",
+      "event_code": "missing_wheel_chock",
+      "target_class": "tire",
+      "name": "车辆停稳后轮胎前后缺少三角木告警",
+      "required_class": "wheel_chock",
+      "spatial_relation": "flanking_both_sides",
+      "trigger_when": "absent",
+      "min_count": 2,
+      "max_distance_norm": 0.25,
+      "require_stationary": true,
+      "stationary_seconds": 3,
+      "min_consecutive_frames": 2,
+      "cooldown_seconds": 30,
+      "duration_seconds": 3,
+      "duration_ms": 3000,
+      "description_zh": "当「tire」停稳超过 3 秒后，缺少满足「前后/左右两侧成对放置（如轮胎前后三角木）」的「wheel_chock」持续 3 秒 → 触发「车辆停稳后轮胎前后缺少三角木告警」（连续 2 帧防抖，冷却 30 秒）"
+    }
+  ],
+  "outputs": [
+    {
+      "output_id": "primary_event_output",
+      "type": "event_stream",
+      "event_codes": [
+        "missing_wheel_chock",
+        "custom_event_detected"
+      ]
+    }
+  ],
+  "packaging": {
+    "format": "project_bundle",
+    "entrypoint": "run_pipeline.py",
+    "config_path": "pipeline.json"
+  },
+  "training_recommendation": {
+    "recommended_model": "rtdetr-m.pt",
+    "train_mode": "local",
+    "export_formats": [
+      "onnx",
+      "engine",
+      "openvino"
+    ],
+    "requires_detector_training": true,
+    "recommended_config": {
+      "model": "rtdetr-m.pt",
+      "train_mode": "local",
+      "export_formats": [
+        "onnx",
+        "engine",
+        "openvino"
+      ],
+      "imgsz": 640,
+      "epochs": 120,
+      "lr0": 0.01,
+      "patience": 20,
+      "conf": 0.25,
+      "iou": 0.7,
+      "gpu_type": "RTX 4090"
+    },
+    "reason_summary": "当前任务属于安全合规场景，包含 2 个目标类别，需要跟踪，包含时序规则，因此推荐使用 rtdetr-m.pt、640 图像尺寸，并适度提高训练轮次。",
+    "source_map": {
+      "model": "model_registry",
+      "train_mode": "runtime",
+      "export_formats": "runtime",
+      "imgsz": "algorithm",
+      "epochs": "algorithm",
+      "lr0": "system_default",
+      "patience": "algorithm",
+      "conf": "system_default",
+      "iou": "system_default",
+      "gpu_type": "user_default"
+    }
+  },
+  "signal_config": {
+    "webhooks": [
+      {
+        "url": "http://127.0.0.1:9999/hook",
+        "secret": "test-hmac",
+        "enabled": true
+      }
+    ],
+    "modbus": {
+      "host": "192.168.1.50",
+      "port": 502,
+      "unit_id": 1,
+      "coil_address": 10,
+      "enabled": false
+    }
+  }
+}

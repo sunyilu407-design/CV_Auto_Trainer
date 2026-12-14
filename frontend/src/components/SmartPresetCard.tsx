@@ -138,48 +138,50 @@ export default function SmartPresetCard({
     <div
       className="card-section"
       style={{
-        marginBottom: 16,
-        border: isApplied ? '1.5px solid rgba(16,185,129,0.45)' : '1.5px solid rgba(10,114,239,0.28)',
+        marginBottom: 18,
+        border: isApplied ? '1.5px solid rgba(43, 56, 4, 0.22)' : '1.5px solid rgba(55, 99, 192, 0.24)',
         background: isApplied
-          ? 'linear-gradient(180deg, rgba(16,185,129,0.05) 0%, #fff 100%)'
-          : 'linear-gradient(180deg, rgba(10,114,239,0.05) 0%, #fff 100%)',
+          ? 'linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 249, 232, 0.92) 100%)'
+          : 'linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(238, 243, 252, 0.92) 100%)',
       }}
     >
       {/* 顶栏：标题 + 模式切换 */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ flex: 1, minWidth: 220 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--gray-900)' }}>
+          <div className="fn-eyebrow" style={{ marginBottom: 4 }}>SMART PRESET · HARDWARE-AWARE</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 5 }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--obsidian)' }}>
               ✨ 智能最佳配置推荐
             </span>
-            <span className="badge badge-blue">{preset.preset_tier_label}</span>
+            <span className="badge badge-volt">{preset.preset_tier_label}</span>
             {isApplied && <span className="badge badge-green">已应用推荐配置</span>}
             {presetMode === 'custom' && <span className="badge badge-dark">专家自定义模式</span>}
           </div>
-          <p style={{ fontSize: 12, color: 'var(--gray-600)', margin: 0, lineHeight: 1.6 }}>
+          <p style={{ fontSize: 12.5, color: 'var(--gray-600)', margin: 0, lineHeight: 1.6 }}>
             {preset.summary_zh}
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button
-            className="btn btn-primary"
+            className="btn btn-cobalt btn-sm"
             onClick={handleApplyRecommended}
             disabled={applying}
-            style={{ padding: '7px 14px', fontSize: 12, fontWeight: 600 }}
+            style={{ padding: '7px 15px', fontSize: 12, fontWeight: 600 }}
           >
             {applying ? '应用中...' : isApplied ? '重新同步推荐配置' : '一键采用推荐配置（推荐小白）'}
           </button>
           <button
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={handleSwitchCustom}
-            style={{ padding: '7px 12px', fontSize: 12 }}
+            style={{ padding: '7px 13px', fontSize: 12 }}
           >
             专家自定义
           </button>
           <button
+            className="btn btn-ghost btn-sm"
             onClick={() => setExpanded((v) => !v)}
-            style={{ border: 'none', background: 'transparent', color: 'var(--gray-500)', fontSize: 11, cursor: 'pointer', padding: '4px 6px' }}
+            style={{ fontSize: 11.5, padding: '5px 10px' }}
           >
             {expanded ? '收起明细 ▲' : '查看 6 项明细 ▼'}
           </button>
