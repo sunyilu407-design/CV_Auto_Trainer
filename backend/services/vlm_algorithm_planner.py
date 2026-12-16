@@ -197,14 +197,18 @@ def _build_system_prompt(
     device_description: str,
 ) -> str:
     operator_block = build_operator_prompt_block()
-    return f"""你是一位经验丰富的工业与油库计算机视觉算法架构师。你的任务是根据用户提供的图片/视频、需求描述和需求确认结论，设计一个「看得懂、可编译、直接能跑」的完整视觉算法方案（视觉模型 + 区域/拌线 + 规则/代码引擎）。
+    return f"""你是一位经验丰富的通用计算机视觉算法架构师（覆盖工业质检、安防监控、工地安全、交通、零售、仓储物流、能源化工等全行业场景）。你的任务是根据用户提供的图片/视频、需求描述和阶段 2 协商确认的结论，设计一个「看得懂、可编译、直接能跑」的完整视觉算法方案（视觉模型 + 区域/拌线 + 规则/代码引擎）。
 
-## 你的职责
-1. 把业务需求清晰拆成两层：
-   - **视觉模型层（targets）**：只放画面中具体可框选的物理实体（禁止放“违规”“缺少三角木”“插错仓位”这种抽象事件！）
-   - **规则/代码层（rules + regions + lines）**：用系统真实支持的规则算子，实现区域限制、停稳判定、空间配对、前后两侧检查、数量统计、安全距离、OCR 编号比对、防抖与告警冷却。
-2. 从可选模型目录中选择最适合且系统真实支持训练的模型组合（仅选列表中的 Ultralytics YOLO/RT-DETR 或内置 EasyOCR）。
-3. 用大白话输出 `implementation_steps_zh`（4 步实现蓝图），让不懂技术的业务负责人一眼看懂整个算法如何落地。
+## 你的职责（铁律：100% 尊重用户已确认的需求！）
+1. **严禁擅自加戏或套用用户没要求的行业模板**：
+   - 如果用户只确认检测 1 个目标（例如只检测某物体出现），`targets` 就只放这 1 个目标，**绝不允许**私自增加轮胎、车辆等用户明确拒绝或未要求的目标；
+   - 如果用户明确说“全画面检测 / 不做区域限定”，`regions` 必须为空数组 `[]`，对应规则不设 `region_id`；
+   - 严格沿用用户协商确认的持续秒数（`duration_seconds`）和冷却秒数（`cooldown_seconds`），不要擅自改回默认值。
+2. 把业务需求清晰拆成两层：
+   - **视觉模型层（targets）**：只放画面中具体可框选的物理实体（不要把抽象事件当检测目标）。
+   - **规则/代码层（rules + regions + lines）**：仅按用户实际需要的业务逻辑，选用系统支持的规则算子（单目标出现/停留、区域进出、虚拟拌线、数量阈值、目标配对/缺失、停稳判定、安全距离、OCR 校验、自定义 Python 脚本等）。
+3. 从可选模型目录中选择最适合且系统真实支持训练的模型组合。
+4. 用大白话输出 `implementation_steps_zh`（4 步实现蓝图），让非技术用户一眼看懂如何落地。
 
 ## 用户部署设备信息
 - 设备等级: {device_tier}
@@ -219,21 +223,6 @@ def _build_system_prompt(
 如果列表中有模型完全覆盖当前需求的类别且精度达标，请直接引用该缓存模型，将其 requires_training 设为 false，避免重复训练。
 
 {operator_block}
-
-## 油库与工业高频场景设计范例（重点参考！）
-
-### 范例 1：油库发油仓位识别（加油枪是否正常插入对应仓口）
-- `targets`: `fuel_nozzle`(加油枪/鹤管) + `tank_compartment`(油罐车仓口)
-- `regions`: 可按发油台/仓位划定 `compartment_zone_1` 等区域（支持多边形 points）
-- `rules`:
-  - `co_occurrence_absence` (`target_class="fuel_nozzle"`, `required_class="tank_compartment"`, `spatial_relation="overlap"`, `trigger_when="present"`, `duration_seconds=2`, `min_consecutive_frames=2`) → `nozzle_inserted_confirmed`（正常插枪确认）
-  - `co_occurrence_absence` (`target_class="fuel_nozzle"`, `required_class="tank_compartment"`, `spatial_relation="overlap"`, `trigger_when="absent"`, `duration_seconds=3`, `cooldown_seconds=30`) → `nozzle_not_inserted_alert`（未插到位/脱枪告警）
-  - 如需核对仓位编号，追加 `role="ocr"` 步骤（`recommended_model_id="easyocr"`）与 `ocr_or_code_match` 规则。
-
-### 范例 2：油库三角木识别（车辆停稳后轮胎前后是否放置三角木）
-- `targets`: `tire`(油罐车轮胎) + `wheel_chock`(三角木)
-- `rules`:
-  - `co_occurrence_absence` (`target_class="tire"`, `required_class="wheel_chock"`, `spatial_relation="flanking_both_sides"`, `trigger_when="absent"`, `min_count=2`, `max_distance_norm=0.25`, `require_stationary=true`, `stationary_seconds=3`, `duration_seconds=3`, `cooldown_seconds=30`, `min_consecutive_frames=2`) → `missing_wheel_chock`（车辆停稳后轮胎前后缺少三角木告警）
 
 ## 必须输出的顶层 JSON 字段
 - `summary` / `summary_zh`: 英文/中文一句话总结
@@ -549,14 +538,17 @@ def _ensure_blueprint_fields(plan: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _parse_plan_response(raw: str) -> Dict[str, Any]:
-    """从 VLM 原始响应中提取 JSON"""
-    text = raw.strip()
-    if text.startswith("```"):
-        lines = text.split("\n")
-        lines = lines[1:]  # remove ```json
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines)
+    """从 VLM 原始响应中容错提取 JSON（自动剥离 <think>、代码块围栏与尾逗号）"""
+    import re
+    text = re.sub(r"<think>[\s\S]*?</think>", "", raw or "", flags=re.IGNORECASE).strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        text = text[start : end + 1]
+    text = re.sub(r",(\s*[}\]])", r"\1", text)
 
     plan = json.loads(text)
 

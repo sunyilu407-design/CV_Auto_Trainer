@@ -37,7 +37,7 @@ const DEFAULT_OPERATOR_LABELS: Record<string, string> = {
   cross_region_transition: '跨区域转移',
   line_crossing: '越线检测与双向计数',
   region_count_threshold: '区域数量超限/离岗',
-  co_occurrence_absence: '目标配对/缺失（穿戴/插枪/三角木）',
+  co_occurrence_absence: '目标配对/缺失检测',
   object_stationary: '目标停稳/静止判定',
   object_proximity: '两类目标安全距离',
   ocr_or_code_match: '文字/编号/编码校验（OCR）',
@@ -45,11 +45,11 @@ const DEFAULT_OPERATOR_LABELS: Record<string, string> = {
 }
 
 const DEFAULT_SPATIAL_LABELS: Record<string, string> = {
-  overlap: '重叠/插入（如加油枪插入仓口）',
+  overlap: '重叠/插入',
   inside: '位于内部',
-  above: '位于上方（如安全帽在头部上方）',
+  above: '位于上方',
   near: '邻近（距离小于阈值）',
-  flanking_both_sides: '前后/左右两侧成对放置（如轮胎前后三角木）',
+  flanking_both_sides: '前后/左右两侧成对放置',
 }
 
 const DEFAULT_COMP_LABELS: Record<string, string> = {
@@ -185,55 +185,54 @@ export default function RuleBlueprintEditor({
     setSaveMsg(null)
   }
 
-  const addRuleTemplate = (kind: 'blank' | 'wheel_chock' | 'nozzle_compartment') => {
+  const addRuleTemplate = (kind: 'blank' | 'pairing' | 'line_crossing') => {
     const idSuffix = Date.now().toString(36).slice(-4)
     const defaultTarget = draft.targets?.[0]?.class_name || 'target'
+    const secondTarget = draft.targets?.[1]?.class_name || defaultTarget
     let next: AlgorithmPlanRule
-    if (kind === 'wheel_chock') {
+    if (kind === 'pairing') {
       next = {
-        rule_id: `rule_chock_${idSuffix}`,
+        rule_id: `rule_pair_${idSuffix}`,
         rule_type: 'co_occurrence_absence',
-        event_code: 'missing_wheel_chock',
-        name: '车辆停稳后轮胎前后缺少三角木告警',
-        target_class: draft.targets?.find((t) => /tire|wheel/i.test(t.class_name))?.class_name || 'tire',
-        required_class: draft.targets?.find((t) => /chock|wedge/i.test(t.class_name))?.class_name || 'wheel_chock',
-        spatial_relation: 'flanking_both_sides',
+        event_code: `pair_alert_${idSuffix}`,
+        name: '目标配对/缺失检测',
+        target_class: defaultTarget,
+        required_class: secondTarget,
+        spatial_relation: 'near',
         trigger_when: 'absent',
-        min_count: 2,
+        min_count: 1,
         max_distance_norm: 0.25,
-        require_stationary: true,
-        stationary_seconds: 3,
         duration_seconds: 3,
         min_consecutive_frames: 2,
         cooldown_seconds: 30,
       }
-    } else if (kind === 'nozzle_compartment') {
+    } else if (kind === 'line_crossing') {
+      const lineId = lines[0]?.line_id || `line_${idSuffix}`
+      if (lines.length === 0) {
+        setLines([{ line_id: lineId, name: '警戒拌线', points: [[0.2, 0.5], [0.8, 0.5]] }])
+      }
       next = {
-        rule_id: `rule_nozzle_${idSuffix}`,
-        rule_type: 'co_occurrence_absence',
-        event_code: 'nozzle_inserted_confirmed',
-        name: '加油枪正常插入仓位确认',
-        target_class: draft.targets?.find((t) => /nozzle|arm|gun/i.test(t.class_name))?.class_name || 'fuel_nozzle',
-        required_class: draft.targets?.find((t) => /compart|hatch|tank/i.test(t.class_name))?.class_name || 'tank_compartment',
-        spatial_relation: 'overlap',
-        trigger_when: 'present',
-        min_count: 1,
-        min_iou: 0.02,
-        duration_seconds: 2,
-        min_consecutive_frames: 2,
-        cooldown_seconds: 15,
+        rule_id: `rule_line_${idSuffix}`,
+        rule_type: 'line_crossing',
+        event_code: `line_crossed_${idSuffix}`,
+        name: '越线检测告警',
+        target_class: defaultTarget,
+        line_id: lineId,
+        direction: 'both',
+        min_consecutive_frames: 1,
+        cooldown_seconds: 10,
       }
     } else {
       next = {
         rule_id: `rule_${idSuffix}`,
         rule_type: 'region_presence_duration',
         event_code: `event_${idSuffix}`,
-        name: '新增业务规则',
+        name: '目标出现/停留告警',
         target_class: defaultTarget,
         region_id: regions[0]?.region_id || '',
         duration_seconds: 3,
-        min_consecutive_frames: 1,
-        cooldown_seconds: 15,
+        min_consecutive_frames: 2,
+        cooldown_seconds: 30,
       }
     }
     setRules((prev) => [...prev, next])
@@ -380,14 +379,14 @@ export default function RuleBlueprintEditor({
             </p>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button className="btn btn-secondary" onClick={() => addRuleTemplate('wheel_chock')} style={{ padding: '6px 10px', fontSize: 12 }}>
-              + 油库三角木规则
-            </button>
-            <button className="btn btn-secondary" onClick={() => addRuleTemplate('nozzle_compartment')} style={{ padding: '6px 10px', fontSize: 12 }}>
-              + 油库插枪仓位规则
-            </button>
             <button className="btn btn-secondary" onClick={() => addRuleTemplate('blank')} style={{ padding: '6px 10px', fontSize: 12 }}>
-              + 新增规则
+              + 出现/停留告警
+            </button>
+            <button className="btn btn-secondary" onClick={() => addRuleTemplate('pairing')} style={{ padding: '6px 10px', fontSize: 12 }}>
+              + 目标配对/缺失
+            </button>
+            <button className="btn btn-secondary" onClick={() => addRuleTemplate('line_crossing')} style={{ padding: '6px 10px', fontSize: 12 }}>
+              + 拌线越界
             </button>
           </div>
         </div>

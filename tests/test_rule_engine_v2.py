@@ -571,27 +571,28 @@ def test_algorithm_rules_api_endpoints(tmp_path):
     )
     assert r_preset.status_code == 200
     rec = r_preset.json()["data"]["recommendations"]
-    assert rec["detection_engine"]["value"] == "grounding_dino"
+    assert rec["detection_engine"]["value"] == "yoloe"
     assert rec["vqa_quality_check"]["enabled"] is True
+    assert rec["vqa_quality_check"]["engine"] == "vlm_api"
     assert rec["sam2_seg_enabled"]["value"] is False
-    assert rec["base_model"]["value"] == "yolo11s.pt"
+    assert rec["base_model"]["value"] == "yolo26s.pt"
 
 
 def test_preset_recommender_scenarios_and_run_video_syntax():
     from services.preset_recommender import recommend_system_preset
 
-    # CPU 无显卡：降级轻量打标与跳过 VQA
+    # CPU 无显卡：使用 YOLOE-26 且默认跳过 VQA
     cpu_preset = recommend_system_preset(
         user_description="走廊人员闯入监测",
         device_profile_id="laptop_cpu",
         gpu_info={"device": "cpu", "totalMemoryGB": 0},
         image_count=30,
     )
-    assert cpu_preset["recommendations"]["detection_engine"]["value"] == "yolo_world"
+    assert cpu_preset["recommendations"]["detection_engine"]["value"] == "yoloe"
     assert cpu_preset["recommendations"]["vqa_quality_check"]["enabled"] is False
-    assert cpu_preset["recommendations"]["base_model"]["value"] == "yolo11n.pt"
+    assert cpu_preset["recommendations"]["base_model"]["value"] == "yolo26n.pt"
 
-    # 分割场景 + GPU：自动开启 SAM 2.1 并选 -seg 底座
+    # 分割场景 + GPU：自动开启 SAM 2.1 并选 yolo26s-seg 底座
     seg_preset = recommend_system_preset(
         user_description="油库地面油污泄漏面积分割识别",
         device_profile_id="desktop_gpu",
@@ -599,7 +600,7 @@ def test_preset_recommender_scenarios_and_run_video_syntax():
         image_count=100,
     )
     assert seg_preset["recommendations"]["sam2_seg_enabled"]["value"] is True
-    assert seg_preset["recommendations"]["base_model"]["value"] == "yolo11s-seg.pt"
+    assert seg_preset["recommendations"]["base_model"]["value"] == "yolo26s-seg.pt"
 
     # 已导入人工标注：跳过打标与 VQA
     pre_preset = recommend_system_preset(
@@ -611,7 +612,7 @@ def test_preset_recommender_scenarios_and_run_video_syntax():
     )
     assert pre_preset["recommendations"]["labeling_route"]["value"] == "skip_pre_annotated"
     assert pre_preset["recommendations"]["vqa_quality_check"]["enabled"] is False
-    assert pre_preset["recommendations"]["base_model"]["value"] == "yolo11n.pt"
+    assert pre_preset["recommendations"]["base_model"]["value"] == "yolo26n.pt"
 
     # 校验导出的 run_video.py Python 语法完整有效
     plan = build_algorithm_plan("油库识别车辆停稳后轮胎前后是否放置三角木", None)

@@ -177,7 +177,7 @@ export default function PreAnnotatedToggle() {
               }}
             >
               <p style={{ fontSize: 12, color: '#065f46', margin: 0, lineHeight: 1.6 }}>
-                <strong>跳过自动打标</strong> — 系统将直接使用你上传的 YOLO .txt 标注文件，跳过 YOLO-World 检测和 Moondream VQA 质检两个阶段，节省大量时间。
+                <strong>跳过自动打标</strong> — 系统将直接使用你上传的 YOLO .txt 标注文件，跳过自动检测与 VQA 质检两个阶段，节省大量时间。
               </p>
               {detected && (
                 <p style={{ fontSize: 11, color: '#047857', margin: '4px 0 0', lineHeight: 1.6 }}>

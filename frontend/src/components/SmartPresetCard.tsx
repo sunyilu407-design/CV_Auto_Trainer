@@ -129,9 +129,10 @@ export default function SmartPresetCard({
     )
   }
 
-  if (!preset) return null
+  if (!preset || !preset.recommendations) return null
 
   const rec = preset.recommendations
+  const warnings = Array.isArray(preset.warnings) ? preset.warnings : []
   const isApplied = appliedPreset !== null && presetMode === 'recommended'
 
   return (
@@ -194,9 +195,9 @@ export default function SmartPresetCard({
         </div>
       )}
 
-      {preset.warnings.length > 0 && (
+      {warnings.length > 0 && (
         <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 6, background: '#fffbeb', border: '1px solid #fde68a', fontSize: 12, color: '#92400e', lineHeight: 1.6 }}>
-          {preset.warnings.map((w) => (
+          {warnings.map((w) => (
             <div key={w}>💡 {w}</div>
           ))}
         </div>

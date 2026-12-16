@@ -1,12 +1,16 @@
-from fastapi import APIRouter, Depends
+import os
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from models.database import get_db
+from models.db import Task, UserSettings
 from services.settings_manager import SettingsManager, encrypt_value, decrypt_value
 from routers.auth import require_auth
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+_WORKER_CALLBACK_SECRET = os.getenv("CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET", "worker-secret-change-me")
+_LOCAL_VLM_PROVIDERS = {"local_vllm", "local_ollama"}
 
 
 def _mask_secret(value: str) -> str:
@@ -56,7 +60,7 @@ def get_settings_api(current_user: dict = Depends(require_auth), db: Session = D
             "default_delete_original": settings.default_delete_original,
             "default_gpu_type": settings.default_gpu_type,
             "default_train_mode": settings.default_train_mode,
-            "detection_engine": settings.detection_engine or "auto",
+            "detection_engine": "yoloe" if (settings.detection_engine or "auto") == "yolo_world" else (settings.detection_engine or "auto"),
             "vqa_engine": settings.vqa_engine or "auto",
             "sam2_seg_enabled": bool(getattr(settings, "sam2_seg_enabled", False)),
         },
@@ -121,5 +125,60 @@ def update_settings(payload: SettingsUpdateRequest, current_user: dict = Depends
         if raw and not _is_masked(raw):
             data["autodl_token_encrypted"] = encrypt_value(raw)
 
+    if data.get("detection_engine") == "yolo_world":
+        data["detection_engine"] = "yoloe"
     mgr.update_settings(**data)
     return {"code": 0, "msg": "ok", "data": None}
+
+
+@router.get("/internal/vlm-config")
+def get_internal_vlm_config(
+    task_id: Optional[str] = Query(default=None),
+    x_worker_secret: Optional[str] = Header(default=None, alias="X-Worker-Secret"),
+    db: Session = Depends(get_db),
+):
+    """供 Worker 拉取与需求录入共用的统一 VLM 配置（云端或本地 vLLM/Ollama），不向前端暴露明文 Key。"""
+    if x_worker_secret != _WORKER_CALLBACK_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid worker secret")
+
+    settings: Optional[UserSettings] = None
+    if task_id:
+        task = db.query(Task).filter(Task.id == task_id).first()
+        if task and task.user_id:
+            settings = db.query(UserSettings).filter(UserSettings.user_id == task.user_id).first()
+    if settings is None:
+        settings = db.query(UserSettings).first()
+
+    if settings is None:
+        return {"code": 0, "msg": "ok", "data": {"configured": False}}
+
+    provider = (settings.vlm_provider or "openai").strip()
+    base_url = (settings.vlm_base_url or "").strip()
+    api_key = decrypt_value(settings.vlm_api_key_encrypted) if settings.vlm_api_key_encrypted else ""
+    api_format = (settings.vlm_api_format or "openai").strip()
+    model = (settings.vlm_model or "").strip()
+
+    from services.vlm_adapter import PROVIDER_CONFIG
+    defaults = PROVIDER_CONFIG.get(provider, PROVIDER_CONFIG["custom"])
+    if not base_url:
+        base_url = defaults.get("base_url", "")
+    if not model:
+        model = defaults.get("model", "")
+
+    is_local = provider in _LOCAL_VLM_PROVIDERS or any(
+        h in base_url.lower() for h in ("127.0.0.1", "localhost", "host.docker.internal", ":11434")
+    )
+    configured = bool(base_url and (api_key or is_local))
+    return {
+        "code": 0,
+        "msg": "ok",
+        "data": {
+            "configured": configured,
+            "provider": provider,
+            "base_url": base_url,
+            "api_key": api_key,
+            "api_format": api_format,
+            "model": model,
+            "is_local": is_local,
+        },
+    }

@@ -82,6 +82,8 @@ export default function AlgorithmPlan() {
     algorithmRegionBoxes,
     labelingImageDir,
     negotiatedConfig,
+    visualPromptBoxes,
+    setVisualPromptBoxes,
   } = useTaskStore()
   const { settings } = useSettingsStore()
 
@@ -94,8 +96,13 @@ export default function AlgorithmPlan() {
   const [revisionInput, setRevisionInput] = useState('')
   const [rollingBack, setRollingBack] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewRunningEngine, setPreviewRunningEngine] = useState<string | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [previewResult, setPreviewResult] = useState<DetectionPreviewResult | null>(null)
+  const [vpDrawingImage, setVpDrawingImage] = useState<string | null>(null)
+  const [vpTargetClass, setVpTargetClass] = useState<string>('')
+  const [vpDragStart, setVpDragStart] = useState<{ x: number; y: number } | null>(null)
+  const [vpDragCurrent, setVpDragCurrent] = useState<{ x: number; y: number } | null>(null)
   const [localSampleUrl, setLocalSampleUrl] = useState<string | null>(null)
   const editedDraftRef = useRef<{
     rules: AlgorithmPlanRule[]
@@ -332,16 +339,27 @@ export default function AlgorithmPlan() {
     }
   }
 
-  const handlePreviewDetection = async () => {
+  const handlePreviewDetection = async (
+    overrideEngine?: string,
+    overrideVisualPrompts?: typeof visualPromptBoxes
+  ) => {
     if (!taskId) return
     if (detectionClasses.length === 0) {
-      setPreviewError('当前方案没有可用于 YOLO-World 的检测对象，请先返回需求协商页补充具体可见物体。')
+      setPreviewError('当前方案没有可用于基础模型试打标的检测对象，请先返回需求协商页补充具体可见物体。')
       return
     }
+    const rawEngine = overrideEngine || settings.detectionEngine || 'auto'
+    const targetEngine = (rawEngine as string) === 'yolo_world' ? 'yoloe' : rawEngine
+    const activeVps = overrideVisualPrompts ?? visualPromptBoxes
     setPreviewLoading(true)
+    setPreviewRunningEngine(targetEngine)
     setPreviewError(null)
     try {
+      const rules = negotiatedConfig?.detection_rules
+      const effectiveConf = typeof rules?.conf_threshold === 'number' ? rules.conf_threshold : 0.2
+      const effectiveIou = typeof rules?.iou_threshold === 'number' ? rules.iou_threshold : 0.45
       const result = await previewYoloWorldDetection({
+        task_id: taskId,
         image_dir: previewImageDir,
         classes: detectionClasses.map((item) => ({
           class_name: item.class_name,
@@ -350,17 +368,21 @@ export default function AlgorithmPlan() {
           negative_prompt: item.negative_prompt,
           color_hint: item.color_hint,
         })),
-        max_images: Math.min(Math.max(datasetImages.length, 1), 2),
-        conf_threshold: 0.12,
-        diagnostic_conf_threshold: 0.03,
-        iou_threshold: 0.45,
+        max_images: Math.min(Math.max(datasetImages.length, 1), 3),
+        conf_threshold: effectiveConf,
+        iou_threshold: effectiveIou,
         imgsz: 1280,
+        engine_preference: targetEngine,
+        show_rejected: false,
+        visual_prompts: activeVps.length > 0 ? activeVps : undefined,
       })
       setPreviewResult(result)
+      setVpDrawingImage(null)
     } catch (e) {
-      setPreviewError(e instanceof Error ? e.message : 'YOLO-World 预览失败')
+      setPreviewError(e instanceof Error ? e.message : '基础模型试打标失败')
     } finally {
       setPreviewLoading(false)
+      setPreviewRunningEngine(null)
     }
   }
 
@@ -511,18 +533,18 @@ export default function AlgorithmPlan() {
               </div>
               <button
                 className="btn btn-primary"
-                onClick={handlePreviewDetection}
+                onClick={() => handlePreviewDetection()}
                 disabled={previewLoading || detectionClasses.length === 0}
                 style={{ padding: '9px 16px', fontSize: 13, flexShrink: 0 }}
               >
-                {previewLoading ? '正在试打标...' : '用 1-2 张图试打标'}
+                {previewLoading ? '基础模型试打标中...' : '🎯 基础模型试打标（决策自动/手标）'}
               </button>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.1fr) minmax(0, 0.9fr)', gap: 12, marginBottom: 12 }}>
               <div style={{ padding: 16, borderRadius: 10, background: '#fff', boxShadow: 'var(--shadow-ring)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--develop-blue)' }}>YOLO-World 会检测这些对象</div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--develop-blue)' }}>基础打标模型（YOLOE-26）会检测这些对象</div>
                   {validationCounts.total > 0 && (
                     <div style={{ display: 'flex', gap: 6, fontSize: 11 }}>
                       {validationCounts.green > 0 && (
@@ -539,7 +561,7 @@ export default function AlgorithmPlan() {
                 </div>
                 {validationCounts.red > 0 && (
                   <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)', fontSize: 12, color: 'var(--ship-red)' }}>
-                    有 {validationCounts.red} 个类别 CLIP 友好度过低，YOLO-World 大概率检不到。建议返回需求确认页修改这些词，或在打标失败后切换到种子框/专用模型微调。
+                    有 {validationCounts.red} 个类别英文开放词召回偏弱，纯文字搜索容易漏检。建议试打标后直接用「框选样例 (YOLOE)」拉 1 个框搜同类、切换「统一 VLM 中文定位」，或手标 10~20 张种子图微调。
                   </div>
                 )}
                 {detectionClasses.length > 0 ? (
@@ -578,7 +600,7 @@ export default function AlgorithmPlan() {
                           <strong>中文理解：</strong>{item.display_prompt}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--gray-400)', lineHeight: 1.6, marginTop: 4 }}>
-                          给 YOLO-World 的英文词：{(item.prompt_aliases ?? [item.prompt]).join(' / ')}
+                          英文开放词提示：{(item.prompt_aliases ?? [item.prompt]).join(' / ')}
                         </div>
                         {item.negative_prompt && (
                           <div style={{ fontSize: 11, color: 'var(--gray-400)', lineHeight: 1.6, marginTop: 4 }}>
@@ -657,58 +679,283 @@ export default function AlgorithmPlan() {
             )}
 
             {previewResult && (
-              <div style={{ padding: 16, borderRadius: 10, background: '#fff', boxShadow: 'var(--shadow-ring)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+              <div style={{ padding: 16, borderRadius: 14, background: '#fff', boxShadow: 'var(--shadow-ring)' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--gray-900)' }}>小样本试打标结果</div>
-                    <div style={{ fontSize: 12, color: (previewResult.accepted_box_count ?? previewResult.raw_box_count) > 0 ? 'var(--gray-500)' : 'var(--ship-red)', marginTop: 4 }}>
-                      {previewResult.message} · 达到阈值 {(previewResult.accepted_box_count ?? previewResult.raw_box_count)} 个 / 低阈值候选 {(previewResult.candidate_box_count ?? previewResult.raw_box_count)} 个
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--obsidian)' }}>🎯 基础模型试打标结果（用于决定自动打标 vs 手标种子）</div>
+                      <span className="badge badge-dark">引擎：{previewResult.engine_used || 'yoloe'}</span>
+                      <span className="badge badge-cobalt">有效检出 {previewResult.accepted_box_count ?? previewResult.raw_box_count} 个</span>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--gray-400)', marginTop: 4 }}>
-                      蓝色框：达到当前阈值的候选；橙色框：低分候选。框的位置或语义不对时，不建议直接进入训练。
-                      {previewResult.imgsz ? ` 本次推理尺寸：${previewResult.imgsz}` : ''}
+                    <div style={{ fontSize: 12, color: (previewResult.accepted_box_count ?? previewResult.raw_box_count) > 0 ? 'var(--gray-600)' : 'var(--ship-red)', marginTop: 6 }}>
+                      {previewResult.message}（阈值 conf ≥ {(previewResult.accepted_conf_threshold ?? 0.2).toFixed(2)}，已自动过滤低分误框）
                     </div>
                   </div>
-                  <button className="btn btn-secondary" onClick={() => setPreviewResult(null)} style={{ padding: '6px 12px', fontSize: 12 }}>
+                  <button className="btn btn-secondary btn-sm" onClick={() => setPreviewResult(null)}>
                     收起
                   </button>
                 </div>
-                {previewResult.prompts_used && previewResult.prompts_used.length > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--gray-500)', lineHeight: 1.6, marginBottom: 12 }}>
-                    本次英文检测词：{previewResult.prompts_used.join(' / ')}
+
+                {previewLoading && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '10px 14px',
+                      borderRadius: 10,
+                      background: 'rgba(55, 99, 192, 0.08)',
+                      border: '1px solid rgba(55, 99, 192, 0.22)',
+                      color: 'var(--cobalt)',
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div className="spinner" style={{ width: 15, height: 15 }} />
+                    <span>
+                      正在调用 <strong>{previewRunningEngine || '基础模型'}</strong> 重新试打标，请稍候（首次加载权重可能需要 15~60 秒）...
+                    </span>
                   </div>
                 )}
-                {previewResult.suggestions && previewResult.suggestions.length > 0 && (
-                  <div style={{ padding: '10px 12px', borderRadius: 8, background: '#fff9db', color: '#854d0e', fontSize: 12, lineHeight: 1.7, marginBottom: 12 }}>
-                    {previewResult.suggestions.map((item) => (
-                      <div key={item}>{item}</div>
+
+                {previewResult.per_class_counts && Object.keys(previewResult.per_class_counts).length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                    {Object.entries(previewResult.per_class_counts).map(([cname, cnt]) => (
+                      <span key={cname} className={`badge ${cnt > 0 ? 'badge-green' : 'badge-red'}`} style={{ fontSize: 11 }}>
+                        {cname}：{cnt > 0 ? `${cnt} 个 ✓` : '0 个（漏检）'}
+                      </span>
                     ))}
                   </div>
                 )}
+
+                {previewResult.suggestions && previewResult.suggestions.length > 0 && (
+                  <div style={{ padding: '11px 13px', borderRadius: 12, background: 'rgba(245,158,11,0.09)', border: '1px solid rgba(245,158,11,0.28)', color: '#78350f', fontSize: 12, lineHeight: 1.65, marginBottom: 12 }}>
+                    {previewResult.suggestions.map((item) => (
+                      <div key={item}>• {item}</div>
+                    ))}
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => handlePreviewDetection('yoloe')}
+                      >
+                        {previewLoading && previewRunningEngine === 'yoloe' ? 'YOLOE-26 试打标中...' : '改用 YOLOE-26 试打标'}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => handlePreviewDetection('locate_anything')}
+                        title="高级 24G GPU 引擎：适合长描述/工业难例对比实测（需 ≥6GB 显存与 Eagle 依赖）"
+                      >
+                        {previewLoading && previewRunningEngine === 'locate_anything' ? 'LocateAnything-3B 试打标中...' : '改用 LocateAnything-3B (24G GPU)'}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => handlePreviewDetection('grounding_dino')}
+                      >
+                        {previewLoading && previewRunningEngine === 'grounding_dino' ? 'Grounding DINO 试打标中...' : '改用 Grounding DINO 试打标'}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => handlePreviewDetection('vlm_api')}
+                      >
+                        {previewLoading && previewRunningEngine === 'vlm_api' ? '统一 VLM 试打标中...' : '改用统一 VLM 中文定位'}
+                      </button>
+                      {previewResult.missing_classes && previewResult.missing_classes.length > 0 && (
+                        <button
+                          className="btn btn-cobalt btn-sm"
+                          disabled={previewLoading}
+                          onClick={() => {
+                            setLabelingRoute('manual_seed')
+                            setStage('manual_annotation')
+                          }}
+                        >
+                          基础模型漏检 → 直接去手标 10~20 张种子图 →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* YOLOE-26 视觉参考框状态栏：画 1 个框即可按图索骥搜工业非标物 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(16, 185, 129, 0.06)',
+                    border: '1px solid rgba(16, 185, 129, 0.22)',
+                    marginBottom: 12,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ color: '#065f46', lineHeight: 1.5 }}>
+                    <strong>🎯 YOLOE-26 视觉参考框提示：</strong>
+                    对「三角木 / 加油枪」等文字搜不到的工业件，点击下方任意样图上的「框选样例」，在图上拉 1 个框后即可按“长相”搜全量图
+                    {visualPromptBoxes.length > 0 && (
+                      <span className="badge badge-green" style={{ marginLeft: 8, fontSize: 11 }}>
+                        已框选 {visualPromptBoxes.length} 个视觉样例
+                      </span>
+                    )}
+                  </div>
+                  {visualPromptBoxes.length > 0 && (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="btn btn-cobalt btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => handlePreviewDetection('yoloe', visualPromptBoxes)}
+                      >
+                        {previewLoading && previewRunningEngine === 'yoloe' ? '按参考框检索中...' : '按参考框用 YOLOE-26 试打标'}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        disabled={previewLoading}
+                        onClick={() => setVisualPromptBoxes([])}
+                      >
+                        清空参考框
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
-                  {previewResult.results.map((result) => (
-                    <div key={result.image_name} style={{ border: '1px solid var(--gray-100)', borderRadius: 10, overflow: 'hidden', background: '#fff' }}>
-                      <img
-                        src={`data:image/jpeg;base64,${result.image_base64}`}
-                        alt={result.image_name}
-                        style={{ width: '100%', height: 210, objectFit: 'cover', display: 'block' }}
-                      />
+                  {previewResult.results.map((result) => {
+                    const isDrawingThis = vpDrawingImage === result.image_name
+                    const boxesOnThis = visualPromptBoxes.filter((b) => b.image_name === result.image_name)
+                    const activeClass = vpTargetClass || (previewResult.missing_classes?.[0] || detectionClasses[0]?.class_name || '')
+                    return (
+                    <div key={result.image_name} style={{ border: isDrawingThis ? '2px solid var(--cobalt)' : '1px solid rgba(24,32,48,0.10)', borderRadius: 12, overflow: 'hidden', background: '#fff' }}>
+                      <div
+                        className="fn-viewport-dark"
+                        style={{ borderRadius: 0, position: 'relative', cursor: isDrawingThis ? 'crosshair' : 'default', userSelect: 'none' }}
+                        onMouseDown={(e) => {
+                          if (!isDrawingThis) return
+                          const rect = e.currentTarget.getBoundingClientRect()
+                          const x = ((e.clientX - rect.left) / rect.width) * 100
+                          const y = ((e.clientY - rect.top) / rect.height) * 100
+                          setVpDragStart({ x, y })
+                          setVpDragCurrent({ x, y })
+                        }}
+                        onMouseMove={(e) => {
+                          if (!isDrawingThis || !vpDragStart) return
+                          const rect = e.currentTarget.getBoundingClientRect()
+                          const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100))
+                          const y = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100))
+                          setVpDragCurrent({ x, y })
+                        }}
+                        onMouseUp={() => {
+                          if (!isDrawingThis || !vpDragStart || !vpDragCurrent) return
+                          const x = Math.min(vpDragStart.x, vpDragCurrent.x)
+                          const y = Math.min(vpDragStart.y, vpDragCurrent.y)
+                          const width = Math.abs(vpDragCurrent.x - vpDragStart.x)
+                          const height = Math.abs(vpDragCurrent.y - vpDragStart.y)
+                          setVpDragStart(null)
+                          setVpDragCurrent(null)
+                          if (width >= 1.5 && height >= 1.5 && activeClass) {
+                            setVisualPromptBoxes([
+                              ...visualPromptBoxes,
+                              { image_name: result.image_name, class_name: activeClass, x, y, width, height },
+                            ])
+                          }
+                        }}
+                      >
+                        <img
+                          src={`data:image/jpeg;base64,${result.image_base64}`}
+                          alt={result.image_name}
+                          draggable={false}
+                          style={{ width: '100%', height: 'auto', maxHeight: isDrawingThis ? 380 : 240, display: 'block' }}
+                        />
+                        {boxesOnThis.map((b, bi) => (
+                          <div
+                            key={bi}
+                            style={{
+                              position: 'absolute',
+                              left: `${b.x}%`,
+                              top: `${b.y}%`,
+                              width: `${b.width}%`,
+                              height: `${b.height}%`,
+                              border: '2px solid #d9f55b',
+                              background: 'rgba(217, 245, 91, 0.16)',
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            <span style={{ position: 'absolute', top: -18, left: 0, background: '#171b20', color: '#d9f55b', fontSize: 10, padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>
+                              样例: {b.class_name}
+                            </span>
+                          </div>
+                        ))}
+                        {isDrawingThis && vpDragStart && vpDragCurrent && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              left: `${Math.min(vpDragStart.x, vpDragCurrent.x)}%`,
+                              top: `${Math.min(vpDragStart.y, vpDragCurrent.y)}%`,
+                              width: `${Math.abs(vpDragCurrent.x - vpDragStart.x)}%`,
+                              height: `${Math.abs(vpDragCurrent.y - vpDragStart.y)}%`,
+                              border: '2px dashed #d9f55b',
+                              background: 'rgba(217, 245, 91, 0.18)',
+                              pointerEvents: 'none',
+                            }}
+                          />
+                        )}
+                      </div>
                       <div style={{ padding: '10px 12px' }}>
-                        <div style={{ fontSize: 11, color: 'var(--gray-500)', marginBottom: 8 }}>{result.image_name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--obsidian)' }}>{result.image_name}</div>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '2px 8px', fontSize: 11 }}
+                            onClick={() => {
+                              if (isDrawingThis) {
+                                setVpDrawingImage(null)
+                              } else {
+                                setVpTargetClass(previewResult.missing_classes?.[0] || detectionClasses[0]?.class_name || '')
+                                setVpDrawingImage(result.image_name)
+                              }
+                            }}
+                          >
+                            {isDrawingThis ? '完成框选' : '框选样例 (YOLOE)'}
+                          </button>
+                        </div>
+                        {isDrawingThis && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, fontSize: 11 }}>
+                            <span style={{ color: 'var(--cobalt)', fontWeight: 600 }}>目标类别：</span>
+                            <select
+                              className="input"
+                              style={{ padding: '2px 8px', fontSize: 11, width: 'auto' }}
+                              value={activeClass}
+                              onChange={(e) => setVpTargetClass(e.target.value)}
+                            >
+                              {detectionClasses.map((c) => (
+                                <option key={c.class_name} value={c.class_name}>
+                                  {c.display_name} ({c.class_name})
+                                </option>
+                              ))}
+                            </select>
+                            <span style={{ color: 'var(--gray-500)' }}>在图上按住左键拉框</span>
+                          </div>
+                        )}
                         {result.detections.length > 0 ? (
                           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                             {result.detections.map((det, idx) => (
-                              <span key={idx} className={det.accepted ? 'badge badge-green' : 'badge badge-blue'}>
-                                {det.accepted ? '可用' : '低分'} {det.class_name} {(det.confidence * 100).toFixed(0)}%
+                              <span key={idx} className="badge badge-cobalt" style={{ fontSize: 11 }}>
+                                {det.class_name} · {(det.confidence * 100).toFixed(0)}%
                               </span>
                             ))}
                           </div>
                         ) : (
-                          <div style={{ fontSize: 12, color: 'var(--ship-red)' }}>这张图没有检出目标，请调整检测对象或提示词后再试。</div>
+                          <div style={{ fontSize: 12, color: 'var(--ship-red)' }}>未检出有效目标（已过滤低分误框）</div>
                         )}
                       </div>
                     </div>
-                  ))}
+                  )})}
                 </div>
               </div>
             )}

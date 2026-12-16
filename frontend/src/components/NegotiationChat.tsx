@@ -163,10 +163,12 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
   const {
     taskId,
     conversationId,
+    userDescription,
     negotiationMessages,
     negotiationConverged,
     negotiationInitialized,
     setConversationId,
+    setNegotiationMessages,
     setNegotiatedConfig,
     setNegotiationConverged,
     setNegotiationInitialized,
@@ -300,6 +302,7 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
       message: isInitial ? '__INIT__' : message,
       conversation_id: conversationId,
       include_initial: isInitial || streams.length === 0,
+      user_description: userDescription?.trim() || undefined,
     }, {
       onStatus: () => setIsConnecting(false),
       onChunk: handleChunk,
@@ -316,6 +319,24 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
         if (data.updated_config) {
           setNegotiatedConfig(data.updated_config as any)
         }
+        // 同步本轮对话到 taskStore，供右侧「完整需求」Tab 实时展示最新协商结论与断点保存
+        const prevMsgs = useTaskStore.getState().negotiationMessages || []
+        const appended = [...prevMsgs]
+        if (!isInitial && message) {
+          appended.push({ role: 'user', content: message, timestamp: Date.now() })
+        }
+        if (data.reply) {
+          appended.push({
+            role: 'assistant',
+            content: data.reply,
+            timestamp: Date.now(),
+            metadata: {
+              config_updated: data.updated_config != null,
+              converged: data.convergence?.converged ?? false,
+            },
+          })
+        }
+        setNegotiationMessages(appended)
         setSuggestedOptions(Array.isArray(data.suggested_options) ? data.suggested_options : [])
         setNegotiationConverged(data.convergence?.converged ?? false)
         setIsLoading(false)
@@ -337,7 +358,7 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
     })
 
     abortRef.current = cleanup
-  }, [taskId, conversationId, streams.length, handleStreamStart, startAIStream, appendToStream, finishStream, setConversationId, setNegotiatedConfig, setNegotiationConverged])
+  }, [taskId, conversationId, userDescription, streams.length, handleStreamStart, startAIStream, appendToStream, finishStream, setConversationId, setNegotiatedConfig, setNegotiationConverged])
 
   // 自动初始化对话：当没有消息且未初始化时，自动发送 __INIT__ 信号
   // 使用 store 中的 negotiationInitialized 标志，避免组件重新挂载后重复初始化
@@ -532,8 +553,8 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
           <MessageBubble key={msg.id} message={msg} />
         ))}
 
-        {/* Loading indicator */}
-        {isLoading && (
+        {/* 仅当没有正在流式输出的 AI 气泡时才显示占位加载气泡，避免同时出现两个 AI 气泡 */}
+        {isLoading && !streams.some((s) => s.isStreaming) && (
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
             <div style={{
               width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
@@ -549,12 +570,15 @@ export default function NegotiationChat({ suppressInit: _suppressInit = false }:
               background: 'var(--gray-50)',
               border: '1px solid var(--gray-100)',
               display: 'flex',
-              gap: 4,
+              gap: 6,
               alignItems: 'center',
+              fontSize: 12,
+              color: 'var(--gray-500)',
             }}>
               <span className="thinking-dot" />
               <span className="thinking-dot" style={{ animationDelay: '0.15s' }} />
               <span className="thinking-dot" style={{ animationDelay: '0.3s' }} />
+              <span>AI 思考中...</span>
             </div>
           </div>
         )}
@@ -779,19 +803,35 @@ function MessageBubble({ message }: { message: StreamBubble }) {
           position: 'relative',
         }}
       >
-        {/* Streaming cursor */}
-        {message.isStreaming && (
-          <span style={{
-            display: 'inline-block',
-            width: 2, height: 14,
-            background: isUser ? '#fff' : '#0a72ef',
-            marginLeft: 2,
-            verticalAlign: 'text-bottom',
-            animation: 'blink 0.8s ease-in-out infinite',
-          }} />
-        )}
+        {message.content ? (
+          renderMarkdown(message.content)
+        ) : message.isStreaming ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--gray-500)', fontSize: 12 }}>
+            <span className="thinking-dot" />
+            <span className="thinking-dot" style={{ animationDelay: '0.15s' }} />
+            <span className="thinking-dot" style={{ animationDelay: '0.3s' }} />
+            <span>正在分析需求并组织回复...</span>
+          </div>
+        ) : null}
 
-        {renderMarkdown(message.content)}
+        {/* 单气泡内的尾部生成进度提示（不再另起第二个 AI 气泡） */}
+        {message.isStreaming && message.content && (
+          <div style={{
+            marginTop: 8,
+            padding: '4px 9px',
+            borderRadius: 999,
+            background: 'rgba(55, 99, 192, 0.08)',
+            color: 'var(--cobalt)',
+            fontSize: 11,
+            fontWeight: 500,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+          }}>
+            <span className="typing-dot" />
+            <span>正在同步生成右侧检测配置与规则...</span>
+          </div>
+        )}
 
         {/* Config badge */}
         {message.configUpdated && !message.isStreaming && (

@@ -108,12 +108,13 @@ def run_seed_training(
     返回: { "seed_model_path": str, "best_map": float, "training_time_seconds": float }
     """
     import json
-    from pipeline.local_trainer import resolve_train_device
+    from pipeline.local_trainer import resolve_train_device, resolve_runtime_data_yaml
     from utils.model_store import resolve_ultralytics_weight
 
-    data_yaml = Path(dataset_dir) / "data.yaml"
-    output_dir = Path(dataset_dir).parent / "seed_training_output"
+    data_yaml = Path(dataset_dir).resolve() / "data.yaml"
+    output_dir = Path(dataset_dir).resolve().parent / "seed_training_output"
     os.makedirs(output_dir, exist_ok=True)
+    runtime_yaml = resolve_runtime_data_yaml(data_yaml, output_dir)
 
     resolved_device = resolve_train_device({"device": device})
     script = (
@@ -125,7 +126,7 @@ def run_seed_training(
     )
     params = {
         "model": resolve_ultralytics_weight(SEED_MODEL),
-        "data": str(data_yaml),
+        "data": str(runtime_yaml),
         "epochs": int(epochs),
         "imgsz": SEED_IMGSZ,
         "lr0": SEED_LR0,
@@ -141,6 +142,7 @@ def run_seed_training(
     with open(log_path, "wb") as log_file:
         process = subprocess.Popen(
             cmd,
+            cwd=str(data_yaml.parent),
             stdout=log_file,
             stderr=subprocess.STDOUT,
             shell=False,

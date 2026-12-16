@@ -1,13 +1,16 @@
-# Docker 一键部署（默认：PostgreSQL 16 + 后端 API + 内置前端 Web UI，单端口 8000 访问）
+# Docker 一键全栈部署（默认包含：PostgreSQL 16 + 后端 API + 内置前端 Web UI + CPU Worker）
 #
-# 用法 1（推荐，宿主机跑 Worker + 容器跑 PostgreSQL/Backend/Frontend）：
+# 用法 1（默认全容器部署，开箱即用，单端口 8000 访问）：
 #   cp .env.example .env    # 修改密码与密钥
 #   docker compose up -d --build
-#   # 宿主机启动 Worker：python cli.py start --worker
 #   # 浏览器访问：http://localhost:8000
 #
-# 用法 2（全容器 NVIDIA GPU 部署，需要 NVIDIA Container Toolkit）：
+# 用法 2（NVIDIA GPU 全容器部署，需安装 NVIDIA Container Toolkit）：
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# 用法 3（如 Mac MPS / 宿主机直连显卡，仅起 db + backend，Worker 跑宿主机）：
+#   CV_AUTO_TRAINER_WORKER_URL=http://host.docker.internal:7860 docker compose up -d --build db backend
+#   python cli.py start --worker
 
 services:
   db:
@@ -25,6 +28,31 @@ services:
       timeout: 5s
       retries: 15
 
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile.cpu
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    restart: unless-stopped
+    shm_size: "4gb"
+    environment:
+      CV_AUTO_TRAINER_BACKEND_URL: http://backend:8000
+      CV_AUTO_TRAINER_UPLOAD_ROOT: /app/backend/uploads
+      CV_AUTO_TRAINER_MODELS_DIR: /app/models
+      CV_AUTO_TRAINER_WORKER_AUTO_PREPARE: ${CV_AUTO_TRAINER_WORKER_AUTO_PREPARE:-off}
+      CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET: ${CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET:-worker-secret-change-me}
+      HF_ENDPOINT: ${HF_ENDPOINT:-}
+      HF_HUB_DISABLE_XET: "1"
+    ports:
+      - "${WORKER_PORT:-7860}:7860"
+    volumes:
+      - ./backend/uploads:/app/backend/uploads
+      - ./models:/app/models
+      - ./backend/artifacts:/app/backend/artifacts
+      - ./backend/model_archive:/app/backend/model_archive
+      - ./Eagle-main:/app/Eagle-main:ro
+
   backend:
     build:
       context: .
@@ -33,6 +61,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      worker:
+        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -40,7 +70,7 @@ services:
       CV_AUTO_TRAINER_SECRET_KEY: ${CV_AUTO_TRAINER_SECRET_KEY:-change-me-in-production-0123456789}
       CV_AUTO_TRAINER_ADMIN_USERNAME: ${CV_AUTO_TRAINER_ADMIN_USERNAME:-admin}
       CV_AUTO_TRAINER_ADMIN_PASSWORD: ${CV_AUTO_TRAINER_ADMIN_PASSWORD:-admin123456}
-      CV_AUTO_TRAINER_WORKER_URL: ${CV_AUTO_TRAINER_WORKER_URL:-http://host.docker.internal:7860}
+      CV_AUTO_TRAINER_WORKER_URL: ${CV_AUTO_TRAINER_WORKER_URL:-http://worker:7860}
       CV_AUTO_TRAINER_UPLOAD_ROOT: /app/backend/uploads
       CV_AUTO_TRAINER_MODELS_DIR: /app/models
       CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET: ${CV_AUTO_TRAINER_WORKER_CALLBACK_SECRET:-worker-secret-change-me}
@@ -49,6 +79,11 @@ services:
     volumes:
       - ./backend/uploads:/app/backend/uploads
       - ./models:/app/models
+      # 前端静态资源：本地 dist 直接挂入容器，改版免重建镜像
+      - ./frontend/dist:/app/frontend/dist
+      # 训练产物与模型归档持久化到宿主机，容器重建不丢数据
+      - ./backend/artifacts:/app/backend/artifacts
+      - ./backend/model_archive:/app/backend/model_archive
 
 volumes:
   pgdata:

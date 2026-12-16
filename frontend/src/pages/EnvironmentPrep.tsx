@@ -62,9 +62,10 @@ export default function EnvironmentPrep() {
   const { setStage, skipQualityCheck, setSkipQualityCheck, skipLabeling } = useTaskStore()
   const [state, setState] = useState<ModelPrepState | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [vqaEngine, setVqaEngine] = useState<'moondream' | 'eagle_vqa'>('moondream')
+  const [vqaEngine, setVqaEngine] = useState<'vlm_api' | 'eagle_vqa' | 'moondream'>('vlm_api')
 
   const includeMoondream = !skipQualityCheck && !skipLabeling && vqaEngine === 'moondream'
+  const includeEagleVqa = !skipQualityCheck && !skipLabeling && vqaEngine === 'eagle_vqa'
 
   const refresh = async () => {
     try {
@@ -87,13 +88,13 @@ export default function EnvironmentPrep() {
   }, [state?.running])
 
   const status = state?.status
-  const yoloReady = Boolean(status?.yolo_world.installed)
-  const clipReady = Boolean(status?.clip.installed)
-  const moondreamReady = Boolean(status?.moondream.installed)
+  const yoloeReady = Boolean(status?.yoloe?.installed)
   const locateAnythingReady = Boolean(status?.locate_anything?.installed)
+  const gdinoReady = Boolean(status?.grounding_dino?.installed)
   const eagleVqaReady = Boolean(status?.eagle_vqa?.installed)
-  const requiredReady = skipLabeling || (yoloReady && clipReady)
-  const vqaReady = vqaEngine === 'eagle_vqa' ? eagleVqaReady : moondreamReady
+  const moondreamReady = Boolean(status?.moondream.installed)
+  const requiredReady = skipLabeling || yoloeReady
+  const vqaReady = vqaEngine === 'vlm_api' ? true : vqaEngine === 'eagle_vqa' ? eagleVqaReady : moondreamReady
   const canContinue = requiredReady && (skipQualityCheck || skipLabeling || vqaReady)
 
   const progressText = useMemo(() => {
@@ -101,14 +102,14 @@ export default function EnvironmentPrep() {
     if (state?.error) return state.error
     if (state?.running) return '模型正在后台准备中，可以留在本页观察进度'
     if (canContinue) return '环境已满足当前选择，可以进入数据准备'
-    return '请先准备必需模型，或选择跳过 Moondream VQA 质检'
+    return '请先点击“下载/准备必需模型”准备 YOLOE-26，或选择跳过离线质检'
   }, [canContinue, error, state])
 
   const startPrepare = async () => {
     try {
       setState(await prepareModels({
         includeMoondream,
-        includeEagleVqa: !skipQualityCheck && !skipLabeling && vqaEngine === 'eagle_vqa',
+        includeEagleVqa,
       }))
       setError(null)
     } catch (e) {
@@ -123,54 +124,54 @@ export default function EnvironmentPrep() {
           Environment
         </div>
         <h1 className="page-title">环境准备</h1>
-        <p className="page-subtitle">在开始自动打标前，先确认本机模型缓存是否就绪，避免用户进入打标后才等待大模型下载。</p>
+        <p className="page-subtitle">在开始自动打标前，先确认本机主力模型缓存是否就绪，避免进入打标后才等待下载。</p>
       </div>
 
       <div className="card-section" style={{ marginBottom: 20 }}>
         <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 14, textTransform: 'uppercase', letterSpacing: '0.05em' }}>模型依赖</h3>
         <div style={{ display: 'grid', gap: 12 }}>
           <StepCard
-            title="YOLO-World"
-            subtitle={state?.steps.yolo_world?.message ?? '用于第一段开放词表目标检测'}
-            status={state?.steps.yolo_world?.status ?? (yoloReady ? 'complete' : 'pending')}
-            size={status ? formatSize(status.yolo_world.size_bytes ?? (status.yolo_world.worker_path.size_bytes || status.yolo_world.cwd_path.size_bytes)) : undefined}
-            pathHint={status ? (yoloReady ? status.yolo_world.selected_path : status.yolo_world.target_path) : undefined}
+            title={`YOLOE-26 (${status?.yoloe?.model || 'yoloe-26s-seg.pt'})`}
+            subtitle={state?.steps.yoloe?.message ?? '默认主力打标引擎：支持文本提示、画框视觉提示与原生分割'}
+            status={state?.steps.yoloe?.status ?? (yoloeReady ? 'complete' : 'pending')}
+            size={status?.yoloe ? formatSize(status.yoloe.size_bytes ?? 0) : undefined}
+            pathHint={status?.yoloe ? (yoloeReady ? status.yoloe.selected_path : status.yoloe.target_path) : undefined}
           />
           <StepCard
-            title="CLIP ViT-B-32"
-            subtitle={state?.steps.clip?.message ?? 'YOLO-World 设置类别时需要的文本编码权重'}
-            status={state?.steps.clip?.status ?? (clipReady ? 'complete' : 'pending')}
-            size={status ? formatSize(status.clip.cache.size_bytes) : undefined}
-            pathHint={status ? (clipReady ? status.clip.cache.path : status.clip.target_path) : undefined}
-          />
-          <StepCard
-            title="Moondream2"
-            subtitle={state?.steps.moondream?.message ?? '用于第二段 VQA 质检，体积较大，可按需启用'}
-            status={skipQualityCheck ? (moondreamReady ? 'complete' : 'optional') : (state?.steps.moondream?.status ?? 'pending')}
-            size={status ? formatSize(status.moondream.cache.size_bytes) : undefined}
-            pathHint={status ? (moondreamReady ? status.moondream.cache.path : status.moondream.target_path) : undefined}
-          />
-          <StepCard
-            title="LocateAnything"
-            subtitle={state?.steps.locate_anything?.message ?? '可选：Eagle 家族检测引擎，支持 OCR/GUI 定位（需要 6GB+ 显存）'}
+            title="LocateAnything-3B（高级 24G GPU 可选）"
+            subtitle={state?.steps.locate_anything?.message ?? '可选：与 YOLOE-26 同组用于工业难例语义/OCR 定位对比（需 ≥6GB 显存）'}
             status={state?.steps.locate_anything?.status ?? (locateAnythingReady ? 'complete' : 'optional')}
-            size={status?.locate_anything ? formatSize(status.locate_anything.size_bytes) : undefined}
+            size={status?.locate_anything ? formatSize(status.locate_anything.size_bytes ?? 0) : undefined}
             pathHint={status?.locate_anything ? (locateAnythingReady ? status.locate_anything.cache.path : status.locate_anything.target_path) : undefined}
           />
           <StepCard
-            title="Eagle2.5 VQA"
-            subtitle={state?.steps.eagle_vqa?.message ?? '可选：Eagle 家族 VQA 引擎（需要 16GB+ 显存）'}
-            status={state?.steps.eagle_vqa?.status ?? (eagleVqaReady ? 'complete' : 'optional')}
-            size={status?.eagle_vqa ? formatSize(status.eagle_vqa.size_bytes) : undefined}
+            title="Grounding DINO（可选）"
+            subtitle={state?.steps.grounding_dino?.message ?? '可选：本地高精度英文开放词引擎（按需使用）'}
+            status={state?.steps.grounding_dino?.status ?? (gdinoReady ? 'complete' : 'optional')}
+            size={status?.grounding_dino ? formatSize(status.grounding_dino.size_bytes ?? 0) : undefined}
+            pathHint={status?.grounding_dino ? (gdinoReady ? status.grounding_dino.cache.path : status.grounding_dino.target_path) : undefined}
+          />
+          <StepCard
+            title="Eagle2.5-8B（高级 24G GPU 质检可选）"
+            subtitle={state?.steps.eagle_vqa?.message ?? '可选：与统一 VLM (Qwen2.5-VL-7B) 同组用于高分辨率工业质检（需 ≥16GB 显存）'}
+            status={skipQualityCheck || vqaEngine !== 'eagle_vqa' ? (eagleVqaReady ? 'complete' : 'optional') : (state?.steps.eagle_vqa?.status ?? 'pending')}
+            size={status?.eagle_vqa ? formatSize(status.eagle_vqa.size_bytes ?? 0) : undefined}
             pathHint={status?.eagle_vqa ? (eagleVqaReady ? status.eagle_vqa.cache.path : status.eagle_vqa.target_path) : undefined}
+          />
+          <StepCard
+            title="Moondream2（可选离线质检）"
+            subtitle={state?.steps.moondream?.message ?? '纯离线本地轻量 VQA 质检；已配置统一 VLM 时无需下载'}
+            status={skipQualityCheck || vqaEngine !== 'moondream' ? (moondreamReady ? 'complete' : 'optional') : (state?.steps.moondream?.status ?? 'pending')}
+            size={status ? formatSize(status.moondream.cache.size_bytes) : undefined}
+            pathHint={status ? (moondreamReady ? status.moondream.cache.path : status.moondream.target_path) : undefined}
           />
         </div>
       </div>
 
       {!skipLabeling && (
         <div className="card-section" style={{ marginBottom: 20 }}>
-          <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>检测引擎选择</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 12 }}>
+          <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>VQA 质检开关</h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12, marginBottom: 12 }}>
             <button
               className="btn"
               onClick={() => setSkipQualityCheck(true)}
@@ -183,15 +184,39 @@ export default function EnvironmentPrep() {
               onClick={() => setSkipQualityCheck(false)}
               style={{ justifyContent: 'flex-start', background: !skipQualityCheck ? 'var(--preview-pink)' : '#fff', color: !skipQualityCheck ? '#fff' : 'var(--gray-700)', border: `1px solid ${!skipQualityCheck ? 'var(--preview-pink)' : 'var(--gray-200)'}` }}
             >
-              启用 VQA 质检
+              启用五维度 VQA 质检
             </button>
           </div>
           <p style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.7, margin: '0 0 12px' }}>
-            默认跳过 VQA 质检，只使用检测引擎初筛；需要更严格数据质量时再启用 VQA 质检。
+            默认跳过 VQA 质检以加快流程；需要自动清洗误框、提升训练精度时可启用。
           </p>
-          
-          <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>VQA 引擎</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
+
+          <h3 style={{ fontSize: 13, fontWeight: 600, color: 'var(--gray-500)', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>VQA 质检引擎（统一 VLM vs Eagle2.5-8B）</h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 12 }}>
+            <button
+              className="btn"
+              onClick={() => setVqaEngine('vlm_api')}
+              style={{
+                justifyContent: 'flex-start',
+                background: vqaEngine === 'vlm_api' ? 'var(--develop-blue)' : '#fff',
+                color: vqaEngine === 'vlm_api' ? '#fff' : 'var(--gray-700)',
+                border: `1px solid ${vqaEngine === 'vlm_api' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
+              }}
+            >
+              统一 VLM（云端 / 本地 Qwen2.5-VL，推荐）
+            </button>
+            <button
+              className="btn"
+              onClick={() => setVqaEngine('eagle_vqa')}
+              style={{
+                justifyContent: 'flex-start',
+                background: vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : '#fff',
+                color: vqaEngine === 'eagle_vqa' ? '#fff' : 'var(--gray-700)',
+                border: `1px solid ${vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
+              }}
+            >
+              Eagle2.5-8B（24G GPU 高精）{eagleVqaReady ? '' : '（未安装）'}
+            </button>
             <button
               className="btn"
               onClick={() => setVqaEngine('moondream')}
@@ -202,24 +227,11 @@ export default function EnvironmentPrep() {
                 border: `1px solid ${vqaEngine === 'moondream' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
               }}
             >
-              Moondream2（默认，4GB 显存）
-            </button>
-            <button
-              className="btn"
-              onClick={() => setVqaEngine('eagle_vqa')}
-              style={{
-                justifyContent: 'flex-start',
-                background: vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : '#fff',
-                color: vqaEngine === 'eagle_vqa' ? '#fff' : (eagleVqaReady ? 'var(--gray-700)' : 'var(--gray-500)'),
-                border: `1px solid ${vqaEngine === 'eagle_vqa' ? 'var(--develop-blue)' : 'var(--gray-200)'}`,
-              }}
-              title="Eagle2.5 VQA（需要 16GB 显存）"
-            >
-              Eagle2.5（需要 16GB 显存）{eagleVqaReady ? '' : '（未安装）'}
+              Moondream2（4GB 离线）{moondreamReady ? '' : '（未安装）'}
             </button>
           </div>
           <p style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.7, margin: 0 }}>
-            <strong>硬件要求：</strong>LocateAnything 需要 6GB+ 显存，Eagle2.5 需要 16GB+ 显存。系统会自动根据可用显存选择合适的引擎。
+            <strong>提示：</strong>选择「统一 VLM」将直接复用「系统设置 → VLM」里配置的云端或本地 vLLM/Ollama 模型，不占用额外本地显存。
           </p>
         </div>
       )}

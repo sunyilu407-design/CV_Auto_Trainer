@@ -130,19 +130,27 @@ export default function LabelingProgress() {
       },
     })
     workerClient.connect()
+    const rules = useTaskStore.getState().negotiatedConfig?.detection_rules
+    const effectiveConf = typeof rules?.conf_threshold === 'number' ? rules.conf_threshold : 0.2
+    const effectiveIou = typeof rules?.iou_threshold === 'number' ? rules.iou_threshold : 0.45
     workerClient.startDetection({
+      task_id: taskId,
       image_dir: labelingImageDir || `../backend/uploads/${taskId}/images`,
       classes: vlmResult.classes.map(buildDetectionClass),
       output_raw_dir: `../backend/uploads/${taskId}/raw`,
       output_label_dir: `../backend/uploads/${taskId}/labels`,
       output_image_dir: `../backend/uploads/${taskId}/labeled_images`,
-      conf_threshold: 0.12,
+      conf_threshold: effectiveConf,
+      iou_threshold: effectiveIou,
       imgsz: 1280,
       use_existing_labels: skipLabeling,
       skip_quality_check: skipQualityCheck,
-      engine_preference: useSettingsStore.getState().settings.detectionEngine || 'auto',
+      engine_preference: (useSettingsStore.getState().settings.detectionEngine as string) === 'yolo_world'
+        ? 'yoloe'
+        : (useSettingsStore.getState().settings.detectionEngine || 'auto'),
       vqa_engine_preference: useSettingsStore.getState().settings.vqaEngine || 'auto',
       enable_sam2_seg: Boolean(useSettingsStore.getState().settings.sam2SegEnabled),
+      visual_prompts: useTaskStore.getState().visualPromptBoxes,
     })
   }, [taskId, vlmResult, datasetImages.length, skipLabeling, skipQualityCheck, labelingImageDir, runId])
 

@@ -1,8 +1,10 @@
 torch>=2.0.0
 ultralytics>=8.3.0
 # ultralytics 8.4+ 在 set_classes() 时硬要求 import clip（OpenAI CLIP 实现）
-# 显式锁定 git 仓库依赖，避免运行时 auto-install 撞 Windows 权限
-clip @ git+https://github.com/ultralytics/CLIP.git
+# 原为 git+https://github.com/ultralytics/CLIP.git，魔搭等国内环境无法访问 GitHub；
+# PyPI 的 openai-clip 与 ultralytics fork 的 clip/ 模块逐行等价（已 diff 验证：
+# 同一 _download SHA256 校验、同一 ~/.cache/clip 缓存目录、同一 load/tokenize API）
+openai-clip>=1.0
 transformers>=4.40.0
 huggingface_hub>=0.20.0
 albumentations>=1.4.0
@@ -38,6 +40,9 @@ httpx>=0.27.0
 # liger_kernel>=0.3.0
 # torchcodec
 # swanlab
+
+# 可选：RF-DETR 实时 Transformer 训练底座（小样本/复杂工业背景高精度）
+# pip install rfdetr>=1.1.0 supervision>=0.25.0
 
 # 可选：FlashAttention (加速推理)
 # flash-attn --no-build-isolation

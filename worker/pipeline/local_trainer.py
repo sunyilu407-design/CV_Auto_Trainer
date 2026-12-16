@@ -33,6 +33,45 @@ _TRAIN_SCRIPT = (
 )
 
 
+def resolve_runtime_data_yaml(data_yaml: Path, output_dir: Path) -> Path:
+    """
+    将便携式 data.yaml（含 path: . 或相对路径）展开为当前机器的绝对路径运行时 yaml，
+    彻底避免 Ultralytics 把相对 `path: .` 解析到 Worker 当前工作目录（如 /app/worker）导致找不到 images/val。
+    磁盘上的原始 data.yaml 仍保留 `path: .`，不破坏跨机迁移能力。
+    """
+    import yaml
+
+    yaml_abs = Path(data_yaml).resolve()
+    dataset_root = yaml_abs.parent
+    with open(yaml_abs, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+
+    raw_path = str(cfg.get("path") or ".").strip()
+    if raw_path in ("", ".") or not Path(raw_path).is_absolute():
+        resolved_root = (dataset_root / raw_path).resolve() if raw_path not in ("", ".") else dataset_root
+        cfg["path"] = str(resolved_root)
+    else:
+        resolved_root = Path(raw_path)
+
+    # 小样本种子集兜底：若 val 目录不存在或没有图片，则回退复用 train 目录，防止 Ultralytics 报错
+    val_rel = cfg.get("val")
+    train_rel = cfg.get("train") or "images/train"
+    if isinstance(val_rel, str):
+        val_dir = Path(val_rel) if Path(val_rel).is_absolute() else (resolved_root / val_rel)
+        has_val_imgs = val_dir.is_dir() and any(
+            p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp", ".webp")
+            for p in val_dir.iterdir()
+        )
+        if not has_val_imgs:
+            cfg["val"] = train_rel
+
+    os.makedirs(output_dir, exist_ok=True)
+    runtime_yaml = Path(output_dir).resolve() / "_resolved_data.yaml"
+    with open(runtime_yaml, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return runtime_yaml
+
+
 def resolve_train_device(cfg: dict):
     """训练设备：显式 cfg['device'] 优先；否则用前端传来的 local_device（GPU 可用时）；无 CUDA 时回退 mps/cpu。"""
     explicit = cfg.get("device")
@@ -77,7 +116,8 @@ class LocalTrainer:
 
         # 增量模式：使用合并后的 data.yaml；首次训练：自动生成
         yaml_path = Path(data_yaml) if data_yaml else (Path(dataset_dir) / "data.yaml")
-        cmd = self._build_command(train_config, yaml_path)
+        runtime_yaml = resolve_runtime_data_yaml(yaml_path, self._output_dir.parent)
+        cmd = self._build_command(train_config, runtime_yaml)
 
         # stdout/stderr 写入日志文件：不能用 PIPE 且不读取，Ultralytics 输出量大，管道写满会把训练卡死。
         self._log_path = self._output_dir.parent / "train.log"
@@ -85,6 +125,7 @@ class LocalTrainer:
         with open(self._log_path, "wb") as log:
             self._process = subprocess.Popen(
                 cmd,
+                cwd=str(yaml_path.resolve().parent),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 shell=False,
@@ -126,12 +167,36 @@ class LocalTrainer:
 
     def _build_command(self, cfg: dict, data_yaml: Path) -> list[str]:
         from utils.model_store import resolve_ultralytics_weight
+        from pipeline.rfdetr_trainer import (
+            RFDETR_MODEL_MAP,
+            RFDETR_TRAIN_SCRIPT,
+            convert_yolo_dataset_to_rfdetr_coco,
+            is_rfdetr_model,
+        )
 
         export_formats = cfg.get("export_formats") or cfg.get("exportFormats") or []
         raw_batch = cfg.get("batch")
         batch = int(raw_batch) if raw_batch not in (None, "") else None
+        model_name = str(cfg.get("model", "yolov8s.pt") or "yolov8s.pt").strip()
+
+        if is_rfdetr_model(model_name):
+            coco_dir = Path(self._output_dir).parent / "rfdetr_coco_dataset"
+            convert_yolo_dataset_to_rfdetr_coco(data_yaml, coco_dir)
+            rfdetr_cls = RFDETR_MODEL_MAP.get(model_name.lower(), "RFDETRBase")
+            params = {
+                "rfdetr_class": rfdetr_cls,
+                "coco_dir": str(coco_dir),
+                "exp_dir": str(self._output_dir),
+                "epochs": int(cfg.get("epochs", 50)),
+                "lr0": float(cfg.get("lr0", 1e-4)),
+                "batch": batch or 4,
+                "device": resolve_train_device(cfg),
+                "export_formats": list(export_formats),
+            }
+            return [sys.executable, "-c", RFDETR_TRAIN_SCRIPT, json.dumps(params)]
+
         params = {
-            "model": resolve_ultralytics_weight(cfg.get("model", "yolov8s.pt")),
+            "model": resolve_ultralytics_weight(model_name),
             "data": str(data_yaml),
             "epochs": int(cfg.get("epochs", 100)),
             "imgsz": int(cfg.get("imgsz", 640)),

@@ -41,12 +41,12 @@ python cli.py stop
 
 前端：`cd frontend && npm ci && npm run dev`。
 
-## Docker（默认 PostgreSQL 16 + 内置前端，单端口 8000）
+## Docker（默认 PostgreSQL 16 + 后端 + 内置前端 + Worker 全栈部署，单端口 8000）
 
 ```bash
-cp .env.example .env                    # 修改密码与密钥
-docker compose up -d --build            # 启动 PostgreSQL + 后端 + 前端（宿主机跑 Worker）
-# 若为 Linux + NVIDIA GPU 全容器部署：
+cp .env.example .env                    # 修改密码与密钥（国内构建可加 PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple）
+docker compose up -d --build            # 默认一键启动 PostgreSQL + Backend + Frontend + CPU Worker
+# 若为 Linux/WSL2 + NVIDIA GPU 全容器部署（自动切换 CUDA Worker 并挂载 GPU）：
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
 

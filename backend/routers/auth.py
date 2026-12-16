@@ -95,6 +95,16 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
+
+
 class LoginResponse(BaseModel):
     code: int
     msg: str
@@ -167,6 +177,86 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
         "msg": "ok",
         "data": {
             "token": token,
+            "username": user.username,
+            "role": user.role,
+        },
+    }
+
+
+@router.post("/register", response_model=LoginResponse)
+def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    import re
+
+    allow_reg = os.getenv("CV_AUTO_TRAINER_ALLOW_REGISTER", "true").strip().lower() not in ("0", "false", "off", "no")
+    if not allow_reg:
+        return {"code": 403, "msg": "管理员已关闭自助注册", "data": None}
+
+    username = (payload.username or "").strip()
+    password = payload.password or ""
+    if len(username) < 3 or len(username) > 32:
+        return {"code": 400, "msg": "用户名长度需为 3~32 个字符", "data": None}
+    if not re.match(r"^[a-zA-Z0-9_\-\u4e00-\u9fff]+$", username):
+        return {"code": 400, "msg": "用户名仅支持中英文、数字、下划线和连字符", "data": None}
+    if len(password) < 6 or len(password) > 128:
+        return {"code": 400, "msg": "密码长度需为 6~128 位", "data": None}
+
+    exists = db.query(User).filter(User.username == username).first()
+    if exists:
+        return {"code": 409, "msg": "该用户名已被注册，请更换用户名", "data": None}
+
+    user = User(
+        username=username,
+        password_hash=hash_password(password),
+        role="user",
+        token_version=0,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_token(user)
+    return {
+        "code": 0,
+        "msg": "注册成功",
+        "data": {
+            "token": token,
+            "username": user.username,
+            "role": user.role,
+        },
+    }
+
+
+@router.post("/change-password", response_model=LoginResponse)
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.id == current_user["user_id"]).first()
+    if not user:
+        return {"code": 404, "msg": "用户不存在", "data": None}
+
+    if not verify_password(payload.old_password or "", user.password_hash):
+        return {"code": 400, "msg": "当前密码不正确", "data": None}
+
+    new_password = payload.new_password or ""
+    if len(new_password) < 6 or len(new_password) > 128:
+        return {"code": 400, "msg": "新密码长度需为 6~128 位", "data": None}
+    if new_password == payload.old_password:
+        return {"code": 400, "msg": "新密码不能与当前密码相同", "data": None}
+
+    user.password_hash = hash_password(new_password)
+    # 递增 token_version 使旧会话失效，同时为当前会话签发新 token
+    user.token_version = (user.token_version or 0) + 1
+    db.commit()
+    db.refresh(user)
+
+    new_token = create_token(user)
+    return {
+        "code": 0,
+        "msg": "密码修改成功",
+        "data": {
+            "token": new_token,
             "username": user.username,
             "role": user.role,
         },

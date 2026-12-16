@@ -43,27 +43,41 @@ export interface ModelPathSummary {
 export interface ModelPrepState {
   running: boolean
   include_moondream: boolean
-  include_locate_anything: boolean
-  include_eagle_vqa: boolean
   steps: Record<string, { status: string; message: string }>
   error: string | null
   status: {
     models_dir?: string
-    yolo_world: {
+    yoloe?: {
       model: string
       selected_path: string
       target_path?: string
       store_path?: ModelPathSummary
-      worker_path: ModelPathSummary
-      cwd_path: ModelPathSummary
       installed: boolean
       size_bytes?: number
     }
-    clip: {
+    locate_anything?: {
       model: string
       target_path?: string
       cache: ModelPathSummary
       installed: boolean
+      incomplete_files?: string[]
+      size_bytes?: number
+    }
+    eagle_vqa?: {
+      model: string
+      target_path?: string
+      cache: ModelPathSummary
+      installed: boolean
+      incomplete_files?: string[]
+      size_bytes?: number
+    }
+    grounding_dino?: {
+      model: string
+      target_path?: string
+      cache: ModelPathSummary
+      installed: boolean
+      incomplete_files?: string[]
+      size_bytes?: number
     }
     moondream: {
       model: string
@@ -73,22 +87,6 @@ export interface ModelPrepState {
       incomplete_files: string[]
       complete_snapshots?: string[]
       snapshot_count?: number
-    }
-    locate_anything?: {
-      model: string
-      target_path?: string
-      cache: ModelPathSummary
-      installed: boolean
-      incomplete_files?: string[]
-      size_bytes: number
-    }
-    eagle_vqa?: {
-      model: string
-      target_path?: string
-      cache: ModelPathSummary
-      installed: boolean
-      incomplete_files?: string[]
-      size_bytes: number
     }
   } | null
 }
@@ -165,6 +163,9 @@ export interface DetectionPreviewResult {
   candidate_box_count?: number
   diagnostic_conf_threshold?: number
   accepted_conf_threshold?: number
+  engine_used?: string
+  per_class_counts?: Record<string, number>
+  missing_classes?: string[]
   imgsz?: number
   prompts_used?: string[]
   suggestions?: string[]
@@ -172,6 +173,8 @@ export interface DetectionPreviewResult {
   results: Array<{
     image_name: string
     image_base64: string
+    detection_count?: number
+    low_conf_filtered_count?: number
     detections: Array<{
       class_name: string
       prompt: string
@@ -182,7 +185,18 @@ export interface DetectionPreviewResult {
   }>
 }
 
+export interface VisualPromptItem {
+  image_name: string
+  class_name: string
+  /** 0~100 百分比坐标，与前端画布保持一致 */
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export async function previewYoloWorldDetection(payload: {
+  task_id?: string
   image_dir: string
   classes: DetectionPreviewClass[]
   max_images?: number
@@ -190,13 +204,32 @@ export async function previewYoloWorldDetection(payload: {
   diagnostic_conf_threshold?: number
   iou_threshold?: number
   imgsz?: number
+  engine_preference?: string
+  show_rejected?: boolean
+  visual_prompts?: VisualPromptItem[]
 }) {
   const res = await fetch(`${WORKER_HTTP_BASE}/detection-preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  if (!res.ok) throw new Error('YOLO-World 预览失败')
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`
+    try {
+      const text = await res.text()
+      if (text) {
+        try {
+          const parsed = JSON.parse(text)
+          detail = parsed?.detail || parsed?.message || text.slice(0, 200)
+        } catch {
+          detail = text.slice(0, 200)
+        }
+      }
+    } catch {
+      // ignore body read failure
+    }
+    throw new Error(`基础模型试打标失败：${detail}`)
+  }
   return res.json() as Promise<DetectionPreviewResult>
 }
 
@@ -303,6 +336,7 @@ class WorkerClient {
 
   // Commands
   startDetection(payload: {
+    task_id?: string
     image_dir: string
     classes: Array<{
       class_name: string
@@ -324,6 +358,7 @@ class WorkerClient {
     engine_preference?: string
     vqa_engine_preference?: string
     enable_sam2_seg?: boolean
+    visual_prompts?: VisualPromptItem[]
   }) {
     this.send({ type: 'start_detection', payload })
   }

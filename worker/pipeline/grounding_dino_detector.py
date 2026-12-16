@@ -160,12 +160,20 @@ def run_grounding_dino_detection(
                     outputs = model(**inputs)
 
                 target_sizes = torch.tensor([image.size[::-1]])  # (H, W)
+                import inspect as _inspect
+                _pp_params = _inspect.signature(processor.post_process_grounded_object_detection).parameters
+                _pp_kwargs = {
+                    "text_threshold": text_threshold,
+                    "target_sizes": target_sizes,
+                }
+                if "threshold" in _pp_params:
+                    _pp_kwargs["threshold"] = box_threshold
+                else:
+                    _pp_kwargs["box_threshold"] = box_threshold
                 post = processor.post_process_grounded_object_detection(
                     outputs,
                     inputs.input_ids,
-                    box_threshold=box_threshold,
-                    text_threshold=text_threshold,
-                    target_sizes=target_sizes,
+                    **_pp_kwargs,
                 )[0]
 
                 W, H = image.size

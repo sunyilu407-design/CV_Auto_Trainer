@@ -17,9 +17,10 @@ import SeedTraining from './pages/SeedTraining'
 import ReviewAutoLabels from './pages/ReviewAutoLabels'
 import SettingsPanel from './components/SettingsPanel'
 import TaskDrawer from './components/TaskDrawer'
+import ChangePasswordModal from './components/ChangePasswordModal'
 import Login from './pages/Login'
 import { useTaskStore, Stage } from './store/taskStore'
-import { useSettingsStore } from './store/settingsStore'
+import { useSettingsStore, isVlmConfigured } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
 import { fetchGpuInfo, type GpuHardwareInfo } from './api/worker'
 
@@ -43,14 +44,27 @@ const WORKFLOW_STAGES: { key: Stage; label: string; group: 'plan' | 'data' | 'tr
 
 function App() {
   const { stage, taskId, completedStages, setStage, saveCheckpointToServer, createdOnDevice, setCreatedOnDevice, labelingRoute } = useTaskStore()
-  const [showSettings, setShowSettings] = useState(false)
   const [showTasks, setShowTasks] = useState(false)
+  const [showChangePassword, setShowChangePassword] = useState(false)
   const [openRailGroup, setOpenRailGroup] = useState<'plan' | 'data' | 'train' | 'deliver' | null>(null)
   const [railToast, setRailToast] = useState<string | null>(null)
+  const [dismissedAiNotice, setDismissedAiNotice] = useState(false)
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
   const [gpuInfo, setGpuInfo] = useState<GpuHardwareInfo | null>(null)
-  const { loadSettings } = useSettingsStore()
+  const {
+    settings,
+    loadedFromServer,
+    settingsModalOpen,
+    settingsModalTab,
+    openSettingsModal,
+    closeSettingsModal,
+    loadSettings,
+  } = useSettingsStore()
   const { isLoggedIn, user, logout } = useAuthStore()
+
+  const hasVlmConfigured = isVlmConfigured(settings)
+  const hasReasoningConfigured = Boolean(settings.reasoningApiKeySet || settings.reasoningApiKey?.trim())
+  const needsAiBannerStage = stage === 'upload' || stage === 'intent_confirm' || stage === 'algorithm_plan'
 
   const showNotice = (msg: string) => {
     setRailToast(msg)
@@ -270,9 +284,9 @@ function App() {
 
           <button
             type="button"
-            className={`fn-rail-btn ${showSettings ? 'active' : ''}`}
+            className={`fn-rail-btn ${settingsModalOpen ? 'active' : ''}`}
             data-label="系统设置与模型缓存"
-            onClick={() => setShowSettings(true)}
+            onClick={() => openSettingsModal('vlm')}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="3" />
@@ -395,24 +409,33 @@ function App() {
 
                 <button
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setShowSettings(true)}
+                  onClick={() => openSettingsModal('vlm')}
                 >
                   设置
                 </button>
 
-                <div
+                <button
+                  type="button"
+                  onClick={() => setShowChangePassword(true)}
+                  title="点击修改登录密码"
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 6,
                     padding: '4px 10px',
                     background: 'rgba(23, 27, 32, 0.06)',
+                    border: '1px solid rgba(23, 27, 32, 0.08)',
                     borderRadius: 999,
                     fontSize: 12,
                     fontWeight: 500,
-                    color: 'var(--gray-600)',
+                    color: 'var(--gray-700)',
+                    cursor: 'pointer',
                   }}
                 >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
                   <span>{user?.username}</span>
                   {user?.role === 'admin' && (
                     <span
@@ -429,7 +452,7 @@ function App() {
                       ADMIN
                     </span>
                   )}
-                </div>
+                </button>
 
                 <button
                   className="btn btn-ghost btn-sm"
@@ -458,7 +481,7 @@ function App() {
                   return (
                     <div key={s.key} className="flex items-center">
                       <div
-                        className={`workflow-step ${isActive ? 'active' : ''} ${isCompleted ? 'completed' : ''}`}
+                        className={`workflow-step ${isActive ? 'active' : isCompleted ? 'completed' : ''}`}
                         style={{ cursor: canJump ? 'pointer' : 'default' }}
                         onClick={() => { if (canJump && !isActive) setStage(s.key) }}
                         title={canJump ? `切换到：${s.label}` : s.label}
@@ -490,12 +513,12 @@ function App() {
         </header>
 
         {/* ── Main Content ── */}
-        <main style={{ flex: 1, padding: '26px 24px 72px' }}>
-          <div style={{ maxWidth: 1020, margin: '0 auto' }}>
+        <main style={{ flex: 1, padding: '24px 28px 72px' }}>
+          <div style={{ width: '100%', maxWidth: 'var(--fn-content-max)', margin: '0 auto' }}>
             {gpuInfo?.cudaMismatch && gpuInfo.warning && (
               <div
                 style={{
-                  marginBottom: 20,
+                  marginBottom: 16,
                   padding: '12px 16px',
                   borderRadius: 14,
                   background: 'rgba(229, 83, 61, 0.10)',
@@ -506,6 +529,103 @@ function App() {
                 }}
               >
                 <strong>⚠️ 显卡未生效告警：</strong>{gpuInfo.warning}
+              </div>
+            )}
+
+            {/* VLM / 推理大模型配置提醒 */}
+            {loadedFromServer && needsAiBannerStage && !dismissedAiNotice && !hasVlmConfigured && (
+              <div
+                className="card-section animate-fade-in"
+                style={{
+                  marginBottom: 18,
+                  padding: '14px 18px',
+                  background: 'linear-gradient(145deg, rgba(255, 251, 235, 0.96) 0%, rgba(254, 243, 199, 0.88) 100%)',
+                  border: '1px solid rgba(217, 119, 6, 0.32)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 16,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: '#92400e' }}>
+                      ⚠️ 尚未配置 VLM 视觉大模型 API Key
+                    </span>
+                    <span className="badge" style={{ background: 'rgba(217, 119, 6, 0.14)', color: '#92400e', fontSize: 10.5 }}>
+                      影响 AI 理解与需求协商
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: '#78350f', lineHeight: 1.55 }}>
+                    <strong>需要 VLM 的环节</strong>：样板图自动理解、AI 多轮需求协商、深度方案规划与报告解读；
+                    <strong>推理大模型（如 DeepSeek-R1）为可选增强</strong>，不配会自动回退 VLM。
+                    如果暂不配置，也可跳过 VLM，走「手动类别 + 离线规则模板 + 本地打标/训练」闭环。
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-cobalt btn-sm"
+                    onClick={() => openSettingsModal('vlm')}
+                  >
+                    立即配置 VLM
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openSettingsModal('reasoning')}
+                  >
+                    配置推理模型（可选）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setDismissedAiNotice(true)}
+                    style={{ color: '#92400e' }}
+                  >
+                    暂不配置，离线继续
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {loadedFromServer && needsAiBannerStage && !dismissedAiNotice && hasVlmConfigured && settings.reasoningEnabled && !hasReasoningConfigured && (
+              <div
+                style={{
+                  marginBottom: 16,
+                  padding: '10px 16px',
+                  borderRadius: 14,
+                  background: 'rgba(55, 99, 192, 0.08)',
+                  border: '1px solid rgba(55, 99, 192, 0.22)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                  color: '#244896',
+                }}
+              >
+                <span>
+                  💡 <strong>提示：</strong>已开启推理增强模型（DeepSeek-R1 / QwQ 等）但未填写 API Key，需求协商将自动回退使用已配置的 VLM 主模型。
+                </span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openSettingsModal('reasoning')}
+                  >
+                    去配置推理模型
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setDismissedAiNotice(true)}
+                  >
+                    知道了
+                  </button>
+                </div>
               </div>
             )}
             <div key={stage} className="animate-fade-in">
@@ -710,11 +830,13 @@ function App() {
       )}
 
       {/* ── Settings Modal ── */}
-      {showSettings && (
-        <SettingsPanel onClose={() => setShowSettings(false)} />
+      {settingsModalOpen && (
+        <SettingsPanel initialTab={settingsModalTab} onClose={closeSettingsModal} />
       )}
       {/* ── My Tasks & Migration Drawer ── */}
       <TaskDrawer open={showTasks} onClose={() => setShowTasks(false)} />
+      {/* ── Change Password Modal ── */}
+      {showChangePassword && <ChangePasswordModal onClose={() => setShowChangePassword(false)} />}
     </div>
   )
 }

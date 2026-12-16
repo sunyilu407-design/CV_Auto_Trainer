@@ -40,4 +40,4 @@
 
 ## 关联产物
 
-- `best.pt` -> `C:\Users\33537\AppData\Local\Temp\pytest-of-33537\pytest-24\test_model_retention_and_full_0\ws\model_archive\task-retain-01\v1\best.pt`
+- `best.pt` -> `C:\Users\33537\AppData\Local\Temp\pytest-of-33537\pytest-42\test_model_retention_and_full_0\ws\model_archive\task-retain-01\v1\best.pt`

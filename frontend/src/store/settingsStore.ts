@@ -3,16 +3,18 @@ import { persist } from 'zustand/middleware'
 import { useAuthStore } from './authStore'
 
 export type CloudProvider = 'generic' | 'autodl'
-export type VlmProvider = 'openai' | 'kimi' | 'minimax' | 'zhipu' | 'gemini' | 'claude' | 'custom'
+export type VlmProvider = 'qwen' | 'openai' | 'kimi' | 'minimax' | 'zhipu' | 'gemini' | 'claude' | 'local_vllm' | 'local_ollama' | 'custom'
 export type VlmApiFormat = 'openai' | 'anthropic' | 'gemini'
 export type ReasoningProvider = 'deepseek' | 'openai' | 'kimi' | 'qwen' | 'zhipu' | 'custom'
-export type DetectionEngineType = 'auto' | 'yolo_world' | 'grounding_dino' | 'locate_anything'
-export type VqaEngineType = 'auto' | 'moondream' | 'eagle_vqa'
+export type DetectionEngineType = 'auto' | 'yoloe' | 'locate_anything' | 'grounding_dino' | 'vlm_api'
+export type VqaEngineType = 'auto' | 'vlm_api' | 'eagle_vqa' | 'moondream'
+export type SettingsTab = 'vlm' | 'reasoning' | 'cloud' | 'general' | 'cache'
 
 export interface UserSettings {
   vlmProvider: VlmProvider
   vlmBaseUrl: string
   vlmApiKey: string
+  vlmApiKeySet?: boolean
   vlmApiFormat: VlmApiFormat
   vlmModel: string
 
@@ -20,6 +22,7 @@ export interface UserSettings {
   reasoningProvider: ReasoningProvider
   reasoningBaseUrl: string
   reasoningApiKey: string
+  reasoningApiKeySet?: boolean
   reasoningModel: string
 
   cloudProvider: CloudProvider
@@ -50,7 +53,12 @@ export interface UserSettings {
 interface SettingsState {
   settings: UserSettings
   loading: boolean
+  loadedFromServer: boolean
+  settingsModalOpen: boolean
+  settingsModalTab: SettingsTab
   setSettings: (settings: Partial<UserSettings>) => void
+  openSettingsModal: (tab?: SettingsTab) => void
+  closeSettingsModal: () => void
   loadSettings: () => Promise<void>
   saveSettings: (settings: Partial<UserSettings>) => Promise<{ success: boolean; message: string }>
 }
@@ -60,12 +68,14 @@ const snakeToCamel: Record<string, string> = {
   vlm_provider: 'vlmProvider',
   vlm_base_url: 'vlmBaseUrl',
   vlm_api_key: 'vlmApiKey',
+  vlm_api_key_set: 'vlmApiKeySet',
   vlm_api_format: 'vlmApiFormat',
   vlm_model: 'vlmModel',
   reasoning_enabled: 'reasoningEnabled',
   reasoning_provider: 'reasoningProvider',
   reasoning_base_url: 'reasoningBaseUrl',
   reasoning_api_key: 'reasoningApiKey',
+  reasoning_api_key_set: 'reasoningApiKeySet',
   reasoning_model: 'reasoningModel',
   cloud_provider: 'cloudProvider',
   ssh_host: 'sshHost',
@@ -126,7 +136,7 @@ const defaultSettings: UserSettings = {
 
   autodlToken: '',
 
-  defaultModel: 'yolo11s.pt',
+  defaultModel: 'yolo26s.pt',
   defaultAugmentStrength: 'medium',
   defaultDeleteOriginal: false,
   defaultGpuType: 'RTX 4090',
@@ -153,14 +163,41 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
   }
 }
 
+export function isVlmConfigured(settings?: Partial<UserSettings> | null): boolean {
+  if (!settings) return false
+  if (settings.vlmApiKeySet || settings.vlmApiKey?.trim()) return true
+  const base = (settings.vlmBaseUrl || '').trim()
+  if (!base) return false
+  return (
+    settings.vlmProvider === 'local_vllm' ||
+    settings.vlmProvider === 'local_ollama' ||
+    /localhost|127\.0\.0\.1|host\.docker\.internal|:11434/i.test(base)
+  )
+}
+
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => ({
       settings: defaultSettings,
       loading: false,
+      loadedFromServer: false,
+      settingsModalOpen: false,
+      settingsModalTab: 'vlm',
 
       setSettings: (updates) =>
-        set((state) => ({ settings: { ...state.settings, ...updates } })),
+        set((state) => {
+          const normalized = { ...updates }
+          if ((normalized as Record<string, unknown>).detectionEngine === 'yolo_world') {
+            normalized.detectionEngine = 'yoloe'
+          }
+          return { settings: { ...state.settings, ...normalized } }
+        }),
+
+      openSettingsModal: (tab = 'vlm') =>
+        set({ settingsModalOpen: true, settingsModalTab: tab }),
+
+      closeSettingsModal: () =>
+        set({ settingsModalOpen: false }),
 
       loadSettings: async () => {
         set({ loading: true })
@@ -177,7 +214,13 @@ export const useSettingsStore = create<SettingsState>()(
 
           if (json?.code === 0 && json.data) {
             const mapped = mapKeys(json.data as Record<string, unknown>, snakeToCamel)
-            set({ settings: { ...defaultSettings, ...mapped } as UserSettings })
+            if ((mapped as Record<string, unknown>).detectionEngine === 'yolo_world') {
+              ;(mapped as Record<string, unknown>).detectionEngine = 'yoloe'
+            }
+            set({
+              settings: { ...defaultSettings, ...mapped } as UserSettings,
+              loadedFromServer: true,
+            })
           }
         } catch {
           // use defaults
@@ -208,7 +251,14 @@ export const useSettingsStore = create<SettingsState>()(
           }
 
           if (json?.code === 0) {
-            set({ settings: merged })
+            set({
+              settings: {
+                ...merged,
+                vlmApiKeySet: Boolean(merged.vlmApiKey?.trim() || merged.vlmApiKeySet),
+                reasoningApiKeySet: Boolean(merged.reasoningApiKey?.trim() || merged.reasoningApiKeySet),
+              },
+              loadedFromServer: true,
+            })
             return { success: true, message: '设置已保存' }
           } else {
             return { success: false, message: String(json?.msg || '保存失败') }

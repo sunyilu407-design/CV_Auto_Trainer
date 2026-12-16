@@ -186,10 +186,14 @@ export interface TaskCheckpoint {
 export const taskApi = {
   list: () => request<Task[]>('/tasks'),
   get: (id: string) => request<Task>(`/tasks/${id}`),
-  create: (name: string, createdOnDevice?: string) =>
+  create: (name: string, createdOnDevice?: string, userDescription?: string) =>
     request<Task>('/tasks', {
       method: 'POST',
-      body: JSON.stringify({ name, ...(createdOnDevice ? { created_on_device: createdOnDevice } : {}) }),
+      body: JSON.stringify({
+        name,
+        ...(createdOnDevice ? { created_on_device: createdOnDevice } : {}),
+        ...(userDescription?.trim() ? { user_description: userDescription.trim() } : {}),
+      }),
     }),
   delete: (id: string) =>
     request<void>(`/tasks/${id}`, { method: 'DELETE' }),
@@ -401,11 +405,11 @@ export interface SystemPresetRecommendation {
   }
   recommendations: {
     labeling_route: PresetItem<'skip_pre_annotated' | 'auto_labeling' | 'manual_seed_snowball'>
-    detection_engine: PresetItem<'yolo_world' | 'grounding_dino' | 'locate_anything'>
+    detection_engine: PresetItem<'yoloe' | 'locate_anything' | 'vlm_api' | 'grounding_dino'>
     sam2_seg_enabled: PresetItem<boolean>
     vqa_quality_check: {
       enabled: boolean
-      engine: 'auto' | 'moondream' | 'eagle_vqa'
+      engine: 'auto' | 'vlm_api' | 'eagle_vqa' | 'moondream'
       label_zh: string
       reason_zh: string
     }
@@ -737,6 +741,7 @@ export const negotiateApi = {
     conversation_id?: string | null
     preview_stats?: { hits: number; false_positives: number; misses: number } | null
     include_initial?: boolean
+    user_description?: string
   }, opts: {
     onChunk: (text: string) => void
     onDone: (data: NegotiateChatResponse & { type: 'done' }) => void
@@ -874,22 +879,47 @@ export const negotiateApi = {
     conversation_id?: string
     vocab?: Record<string, unknown>
     detection_rules?: Record<string, unknown>
+    engine_preference?: string
+    preview_mode?: 'vlm' | 'detector'
     max_images?: number
   }) =>
     request<{
+      preview_mode?: 'vlm' | 'detector'
       results: Array<{
         image_name: string
         image_base64: string
-        detections: Array<{ class_name: string; confidence: number; bbox: number[] }>
+        detections: Array<{
+          class_name: string
+          label_zh?: string
+          confidence: number
+          accepted?: boolean
+          bbox?: number[]
+          bbox_xywhn?: number[]
+          bbox_xyxy_norm?: number[]
+          reason_zh?: string
+        }>
         detection_count: number
+        low_conf_filtered_count?: number
+        scene_summary_zh?: string
+        rule_verdict?: 'trigger_alert' | 'normal' | 'not_applicable' | string
+        rule_verdict_label_zh?: string
+        rule_analysis_zh?: string
+        scheme_risk_zh?: string
+        note?: string
       }>
       total_images: number
       total_detections: number
       conf_threshold: number
+      iou_threshold?: number
+      engine_used?: string
+      per_class_counts?: Record<string, number>
+      missing_classes?: string[]
+      suggestions?: string[]
+      note?: string | null
     }>('/negotiate/preview', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeout: 60000,
+      timeout: 180000,
     }),
 
   reset: (taskId: string) =>
@@ -1497,7 +1527,7 @@ export const filesApi = {
     localStorage.removeItem(key)
     return result
   },
-  /** 小文件走原接口，大文件自动分块。 */
+  /** 小文件走原接口（支持超时自动重试），大文件自动分块。 */
   uploadAuto: async (
     taskId: string,
     file: File,
@@ -1507,11 +1537,20 @@ export const filesApi = {
     if (file.size > CHUNKED_UPLOAD_THRESHOLD) {
       return filesApi.uploadChunked(taskId, file, subdir, onProgress)
     }
-    const formData = new FormData()
-    formData.append('file', file)
-    const result = await filesApi.upload(taskId, formData, subdir || undefined)
-    onProgress?.(100)
-    return result
+    let lastErr: unknown
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const formData = new FormData()
+        formData.append('file', file)
+        const result = await filesApi.upload(taskId, formData, subdir || undefined)
+        onProgress?.(100)
+        return result
+      } catch (e) {
+        lastErr = e
+        if (attempt === 0) await sleep(800)
+      }
+    }
+    throw lastErr
   },
   importAnnotations: (taskId: string, subdir: string = 'images') =>
     request<AnnotationImportSummary>(
@@ -1533,6 +1572,7 @@ export const filesApi = {
     request<{ path: string }>(`/files/upload?task_id=${taskId}${subdir ? `&subdir=${encodeURIComponent(subdir)}` : ''}`, {
       method: 'POST',
       body: formData,
+      timeout: 180000,
     }),
   uploadVideo: (taskId: string, formData: FormData, purpose: string = 'training') =>
     request<{

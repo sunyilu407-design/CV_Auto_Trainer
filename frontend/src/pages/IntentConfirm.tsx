@@ -7,7 +7,7 @@ import NegotiationChat from '../components/NegotiationChat'
 import ConfigPreview from '../components/ConfigPreview'
 import ConfirmPanel from '../components/ConfirmPanel'
 import { negotiateApi, algorithmApi } from '../api/backend'
-import { useSettingsStore } from '../store/settingsStore'
+import { useSettingsStore, isVlmConfigured } from '../store/settingsStore'
 
 function detectScenarioLabel(userDescription: string): string {
   if (/[仓位占位占用空位]/.test(userDescription)) return '占位监测'
@@ -126,7 +126,7 @@ export default function IntentConfirm() {
     userDescription,
     vlmResult,
   } = useTaskStore()
-  const { settings } = useSettingsStore()
+  const { settings, openSettingsModal } = useSettingsStore()
 
   const [mode, setMode] = useState<'chat' | 'legacy'>('chat')
   const [restoring, setRestoring] = useState(false)
@@ -164,25 +164,38 @@ export default function IntentConfirm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId])
 
-  // VLM 未配置 → 显示提示
-  const vlmConfigured = !!settings?.vlmProvider && !!settings?.vlmApiKey
+  // VLM 未配置 → 显示清晰指引（支持一键配置或切离线手动模式）
+  const vlmConfigured = isVlmConfigured(settings)
 
   if (!vlmConfigured && mode === 'chat') {
     return (
-      <div style={{ padding: 40, textAlign: 'center' }}>
-        <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 12, color: 'var(--gray-700)' }}>
-          请先配置 VLM 模型
+      <div className="card-section" style={{ maxWidth: 640, margin: '24px auto', padding: '36px 32px', textAlign: 'center' }}>
+        <div className="badge" style={{ background: 'rgba(217, 119, 6, 0.14)', color: '#92400e', marginBottom: 12 }}>
+          未配置 VLM 视觉大模型
         </div>
-        <div style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 20 }}>
-          需求确认助手需要 VLM 模型支持，请在设置中配置后再试
+        <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10, color: 'var(--obsidian)' }}>
+          AI 需求协商助手需要配置 VLM 模型
         </div>
-        <button
-          className="btn btn-secondary"
-          onClick={() => setMode('legacy')}
-          style={{ padding: '8px 16px', fontSize: 13 }}
-        >
-          使用传统模式（手动编辑类别）
-        </button>
+        <div style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 22, lineHeight: 1.65 }}>
+          配置任意 VLM（如 Kimi / 智谱 GLM-4V / OpenAI / Gemini / 中转 API）后即可开启多轮智能需求拆解；
+          如果当前处于内网或暂不配置云端 API，也可以直接切换到<strong>离线手动模式</strong>定义目标类别并继续完成打标与训练。
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-cobalt"
+            onClick={() => openSettingsModal('vlm')}
+            style={{ padding: '9px 20px', fontSize: 13 }}
+          >
+            立即配置 VLM 模型
+          </button>
+          <button
+            className="btn btn-secondary"
+            onClick={() => setMode('legacy')}
+            style={{ padding: '9px 18px', fontSize: 13 }}
+          >
+            使用离线手动模式（无需 VLM）
+          </button>
+        </div>
       </div>
     )
   }

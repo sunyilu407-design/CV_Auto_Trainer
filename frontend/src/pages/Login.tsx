@@ -2,27 +2,53 @@ import { useState } from 'react'
 import { useAuthStore } from '../store/authStore'
 
 export default function Login() {
+  const [mode, setMode] = useState<'login' | 'register'>('login')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const { login } = useAuthStore()
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const switchMode = (next: 'login' | 'register') => {
+    setMode(next)
+    setError('')
+    setPassword('')
+    setConfirmPassword('')
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
-    setLoading(true)
 
+    if (mode === 'register') {
+      const trimmed = username.trim()
+      if (trimmed.length < 3 || trimmed.length > 32) {
+        setError('用户名长度需为 3~32 个字符')
+        return
+      }
+      if (password.length < 6) {
+        setError('密码长度至少 6 位')
+        return
+      }
+      if (password !== confirmPassword) {
+        setError('两次输入的密码不一致')
+        return
+      }
+    }
+
+    setLoading(true)
     try {
-      const res = await fetch('/api/auth/login', {
+      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login'
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       })
       const data = await res.json()
 
       if (data.code !== 0) {
-        setError(data.msg || '登录失败')
+        setError(data.msg || (mode === 'register' ? '注册失败' : '登录失败'))
         setLoading(false)
         return
       }
@@ -115,14 +141,53 @@ export default function Login() {
           </div>
         </div>
 
-        {/* Liquid Frosted Glass Login Card */}
+        {/* Liquid Frosted Glass Login / Register Card */}
         <div
           className="fn-glass-modal"
           style={{
-            padding: '28px 26px',
+            padding: '24px 26px 28px',
           }}
         >
-          <form onSubmit={handleLogin}>
+          {/* Mode Switcher */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 4,
+              padding: 4,
+              borderRadius: 999,
+              background: 'rgba(220, 225, 234, 0.72)',
+              border: '1px solid rgba(255, 255, 255, 0.72)',
+              marginBottom: 22,
+            }}
+          >
+            {(['login', 'register'] as const).map((tab) => {
+              const active = mode === tab
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => switchMode(tab)}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 999,
+                    border: 'none',
+                    background: active ? 'var(--obsidian)' : 'transparent',
+                    color: active ? '#f4f6fa' : 'var(--gray-600)',
+                    fontSize: 13,
+                    fontWeight: active ? 600 : 500,
+                    cursor: 'pointer',
+                    boxShadow: active ? '0 4px 12px rgba(23, 27, 32, 0.18)' : 'none',
+                    transition: 'all 0.16s ease',
+                  }}
+                >
+                  {tab === 'login' ? '账号登录' : '注册新账号'}
+                </button>
+              )
+            })}
+          </div>
+
+          <form onSubmit={handleSubmit}>
             <div className="form-group">
               <label className="form-label">用户名</label>
               <input
@@ -130,24 +195,39 @@ export default function Login() {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="输入管理员用户名"
+                placeholder={mode === 'register' ? '3~32 位中英文、数字或下划线' : '输入用户名'}
                 autoComplete="username"
                 required
               />
             </div>
 
             <div className="form-group" style={{ marginTop: 16 }}>
-              <label className="form-label">密码</label>
+              <label className="form-label">{mode === 'register' ? '设置密码' : '密码'}</label>
               <input
                 className="input"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                autoComplete="current-password"
+                placeholder={mode === 'register' ? '至少 6 位密码' : '••••••••'}
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                 required
               />
             </div>
+
+            {mode === 'register' && (
+              <div className="form-group" style={{ marginTop: 16 }}>
+                <label className="form-label">确认密码</label>
+                <input
+                  className="input"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="再次输入密码"
+                  autoComplete="new-password"
+                  required
+                />
+              </div>
+            )}
 
             {error && (
               <div
@@ -191,10 +271,10 @@ export default function Login() {
                   <svg className="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M21 12a9 9 0 11-6.219-8.56" />
                   </svg>
-                  登录中...
+                  {mode === 'register' ? '注册中...' : '登录中...'}
                 </span>
               ) : (
-                '进入工作台'
+                mode === 'register' ? '注册并进入工作台' : '进入工作台'
               )}
             </button>
           </form>
@@ -208,7 +288,9 @@ export default function Login() {
             marginTop: 18,
           }}
         >
-          管理员账户由后端环境变量初始化 · 登录以继续
+          {mode === 'register'
+            ? '注册后自动隔离个人任务与模型配置'
+            : '支持自助注册或使用管理员账户登录 · 登录后可随时修改密码'}
         </p>
       </div>
     </div>

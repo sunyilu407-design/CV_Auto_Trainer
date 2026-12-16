@@ -99,31 +99,31 @@ def recommend_system_preset(
         labeling_route_label = "全自动打标（零人工画框）"
         labeling_route_reason = "检测目标语义较通用且数据量充足，推荐直接全自动打标，再做抽检复核。"
 
-    # 2. 打标引擎推荐
+    # 2. 打标引擎推荐（默认新一代 YOLOE-26，支持文本 + 画框视觉提示）
     if host_tier in {"cpu", "gpu_low"}:
-        detection_engine = "yolo_world"
-        detection_engine_label = "基础快速打标（YOLO-World + CLIP）"
+        detection_engine = "yoloe"
+        detection_engine_label = "新一代打标：YOLOE-26（文本 + 视觉参考框）"
         detection_engine_reason = (
-            "检测到本机当前为 CPU/低显存模式，推荐使用轻量级 YOLO-World，内存占用低且出框快。"
+            "本机当前为 CPU/低显存模式，推荐使用新一代 YOLOE-26（支持文本提示与画 1 个框按图索骥，CPU 也可流畅试打标）。"
             if not cuda_mismatch
-            else "当前显卡 CUDA 未启用（回退 CPU），先用轻量 YOLO-World 联调；修复 CUDA 或切 GPU 机后可切高精度打标。"
+            else "当前显卡 CUDA 未启用（回退 CPU），先用 YOLOE-26 联调；修复 CUDA 或切 GPU 机后可全速打标。"
         )
     elif is_small_fine or is_niche or target_count >= 4:
-        detection_engine = "grounding_dino"
-        detection_engine_label = "高精度打标（Grounding DINO）"
+        detection_engine = "yoloe"
+        detection_engine_label = "YOLOE-26 视觉参考框 / Grounding DINO"
         detection_engine_reason = (
-            f"本机具备 {vram_gb:.0f}GB 显存且场景含小目标/精细工业部件，推荐 Grounding DINO 显著提升小目标与复杂背景下的检出率。"
+            f"本机具备 {vram_gb:.0f}GB 显存且场景含小目标/精细工业件：首选 YOLOE-26（框 1 个样例即可搜同类），或切换 Grounding DINO / 统一 VLM 中文定位。"
         )
     else:
-        detection_engine = "yolo_world"
-        detection_engine_label = "基础快速打标（YOLO-World + CLIP）"
-        detection_engine_reason = "常规目标用 YOLO-World 即可快速准确出框，耗时短、显存占用低。"
+        detection_engine = "yoloe"
+        detection_engine_label = "新一代打标：YOLOE-26（文本 + 视觉参考框）"
+        detection_engine_reason = "YOLOE-26 端到端无 NMS，兼顾速度、开放词召回与实例分割能力。"
 
     # 3. SAM 2.1 分割细化推荐
     if needs_seg and is_gpu_host:
         sam2_seg_enabled = True
-        sam2_label = "开启 SAM 2.1 像素分割细化"
-        sam2_reason = "需求涉及轮廓/面积/液位/油污等不规则区域，开启 SAM 2.1 可自动把矩形框细化为高精度多边形掩码。"
+        sam2_label = "开启 SAM 2.1 像素分割细化（或复用 YOLOE-26 原生掩码）"
+        sam2_reason = "需求涉及轮廓/面积/液位/油污等不规则区域，可开启 SAM 2.1 将框细化为高精度多边形掩码。"
     elif needs_seg and not is_gpu_host:
         sam2_seg_enabled = False
         sam2_label = "暂不开启（待切换 GPU 后开启）"
@@ -133,27 +133,22 @@ def recommend_system_preset(
         sam2_label = "关闭（使用目标检测框）"
         sam2_reason = "当前场景主要依赖目标位置、停稳与配对判断，目标框速度更快、精度更稳，无需额外开启像素分割。"
 
-    # 4. VQA 质检推荐
+    # 4. VQA 质检推荐（优先统一 VLM，无显卡也可用；本地离线兜底用 Moondream2）
     if has_pre_annotations:
         vqa_enabled = False
         vqa_engine = "auto"
         vqa_label = "跳过 VQA 质检（已有人工标注）"
-        vqa_reason = "已有人工高质量标注，无需再消耗显存做 VQA 自动质检。"
+        vqa_reason = "已有人工高质量标注，无需再做 VQA 自动质检。"
     elif host_tier in {"cpu", "gpu_low"}:
         vqa_enabled = False
-        vqa_engine = "auto"
-        vqa_label = "跳过 VQA 质检（CPU 模式）"
-        vqa_reason = "VQA 视觉大模型质检至少需要 6GB+ 独立显存；CPU 阶段建议跳过以保证流程畅通，正式 GPU 训练时再开启。"
-    elif host_tier == "gpu_24g" and (is_niche or is_small_fine):
-        vqa_enabled = True
-        vqa_engine = "moondream"
-        vqa_label = "开启 Moondream2 五维度质检（可选升级 Eagle2.5-8B）"
-        vqa_reason = "本机为 24G+ 大显存，推荐开启 Moondream2（~4GB 显存，速度快）自动过滤误检框；若追求极限标注质量可在专家模式切换 Eagle2.5-8B。"
+        vqa_engine = "vlm_api"
+        vqa_label = "默认跳过（如需质检可开启「统一 VLM」云端质检）"
+        vqa_reason = "CPU 阶段默认跳过以加快联调；如已在设置页配置统一 VLM，也可直接开启「统一 VLM 五维度中文质检」（不占本地显卡）。"
     else:
         vqa_enabled = True
-        vqa_engine = "moondream"
-        vqa_label = "开启 Moondream2 轻量质检"
-        vqa_reason = "本机显存充足，开启 Moondream2 可自动剔除自动打标产生的背景误框，显著提升训练 mAP。"
+        vqa_engine = "vlm_api"
+        vqa_label = "开启统一 VLM 五维度中文质检（离线可选 Moondream2）"
+        vqa_reason = "复用系统设置里的统一 VLM（云端或本地 vLLM/Ollama）执行单图批量五维度中文质检，显著剔除误框；纯离线无 VLM 时可切 Moondream2。"
 
     # 5. 数据增强强度推荐
     if 0 < image_count < 80:
@@ -169,35 +164,35 @@ def recommend_system_preset(
         augment_label = "中度增强（均衡推荐）"
         augment_reason = "兼顾光照/角度泛化能力与训练速度，适合大多数工业与安防场景。"
 
-    # 6. 训练底座模型 & 超参 & 导出格式推荐
+    # 6. 训练底座模型 & 超参 & 导出格式推荐（主力推荐 YOLO26 / YOLO26-Seg，复杂场景可选 RF-DETR）
     export_formats = _export_formats_for_device(device_id)
     if sam2_seg_enabled:
         if device_id in {"embedded_low", "laptop_cpu"}:
-            base_model = "yolo11n-seg.pt"
-            base_model_reason = "已开启分割且目标部署在轻量设备，选择超轻分割底座 yolo11n-seg.pt。"
+            base_model = "yolo26n-seg.pt"
+            base_model_reason = "已开启分割且目标部署在轻量设备，选择 2026 超轻分割底座 yolo26n-seg.pt。"
         else:
-            base_model = "yolo11s-seg.pt"
-            base_model_reason = "已开启分割细化，推荐均衡型实例分割底座 yolo11s-seg.pt。"
+            base_model = "yolo26s-seg.pt"
+            base_model_reason = "已开启分割细化，推荐 2026 工业分割首选 yolo26s-seg.pt。"
     else:
         if device_id == "embedded_low":
-            base_model = "yolo11n.pt"
-            base_model_reason = "面向树莓派 / Jetson Nano 等低算力边缘盒子，首选极轻量的 yolo11n.pt 保证实时帧率。"
+            base_model = "yolo26n.pt"
+            base_model_reason = "面向树莓派 / Jetson Nano 等低算力边缘盒子，首选端到端无 NMS 的 yolo26n.pt 保证实时帧率。"
         elif device_id == "embedded_high":
-            base_model = "yolo11s.pt"
-            base_model_reason = "面向 Jetson Orin / Xavier 等中高端边缘设备，yolo11s.pt 在精度与 TensorRT 速度间最均衡。"
+            base_model = "yolo26s.pt"
+            base_model_reason = "面向 Jetson Orin / Xavier 等中高端边缘设备，yolo26s.pt 在精度与 TensorRT 速度间最均衡。"
         elif device_id == "laptop_cpu":
-            base_model = "yolo11n.pt"
-            base_model_reason = "部署在无独立显卡的普通电脑，推荐 yolo11n.pt + OpenVINO/ONNX 保障 CPU 流畅推理。"
+            base_model = "yolo26n.pt"
+            base_model_reason = "部署在无独立显卡的普通电脑，推荐 yolo26n.pt + OpenVINO/ONNX（CPU 速度大幅领先前代）。"
         elif device_id == "apple_silicon":
-            base_model = "yolo11s.pt"
-            base_model_reason = "面向 Mac Apple Silicon，推荐 yolo11s.pt + CoreML/ONNX 充分发挥神经引擎。"
+            base_model = "yolo26s.pt"
+            base_model_reason = "面向 Mac Apple Silicon，推荐 yolo26s.pt + CoreML/ONNX 充分发挥神经引擎。"
         elif device_id in {"desktop_gpu", "cloud_server"}:
             if is_small_fine and (host_tier in {"gpu_12g", "gpu_24g"} or device_id == "cloud_server"):
-                base_model = "yolo11m.pt"
-                base_model_reason = "部署在独显 PC / 云端服务器且含小目标/精细工业件，推荐中大模型 yolo11m.pt 冲刺更高精度。"
+                base_model = "yolo26m.pt"
+                base_model_reason = "部署在独显 PC / 云端服务器且含小目标/精细工业件，推荐 yolo26m.pt（也可选 RF-DETR Small 冲刺复杂背景精度）。"
             else:
-                base_model = "yolo11s.pt"
-                base_model_reason = "独显/云端部署常规场景，yolo11s.pt 训练快、泛化好、部署成本低。"
+                base_model = "yolo26s.pt"
+                base_model_reason = "独显/云端部署常规场景，yolo26s.pt 端到端无 NMS，训练快、泛化好、部署成本低。"
         else:
             # auto
             if host_tier == "cpu":

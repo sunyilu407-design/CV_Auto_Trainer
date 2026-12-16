@@ -25,6 +25,92 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# Convergence Detection Helpers (shared by /chat and /chat/stream)
+# ---------------------------------------------------------------------------
+
+FORCE_CONVERGE_KEYWORDS = (
+    "直接生成",
+    "直接生成配置",
+    "生成方案",
+    "生成配置",
+    "按照这个配置",
+    "按这个配置",
+    "按照这个方案",
+    "按这个方案",
+    "按此配置",
+    "按此方案",
+    "按上面",
+    "按上述",
+    "按刚才",
+    "就按这个",
+    "就这么定",
+    "跳过追问",
+    "不用追问",
+    "不需要追问",
+    "可以了",
+    "没问题",
+    "就这样",
+    "确认",
+    "开始训练",
+    "锁定方案",
+    "锁定配置",
+    "同意",
+    "可以，按",
+    "可以,按",
+    "好的，按",
+    "好的,按",
+    "行，按",
+    "行,按",
+    "好，就",
+    "行，就",
+)
+
+SHORT_CONFIRM_EXACT = {
+    "可以", "好的", "好", "行", "ok", "yes", "嗯", "没问题", "确认", "同意", "生成", "就这样",
+}
+
+ASSISTANT_LOCK_KEYWORDS = (
+    "配置已锁定",
+    "方案已锁定",
+    "已锁定方案",
+    "已锁定配置",
+    "我这就按",
+    "这就按",
+    "这就为你生成",
+    "这就为您生成",
+    "马上为你生成",
+)
+
+
+def is_user_confirming_generation(message: Optional[str]) -> bool:
+    """判断用户本轮消息是否明确表达了确认/按此配置生成方案的意图。"""
+    if not message:
+        return False
+    text = message.strip()
+    if not text or text == "__INIT__":
+        return False
+    lower = text.lower().rstrip("。.!！~～")
+    if lower in SHORT_CONFIRM_EXACT:
+        return True
+    return any(kw in text for kw in FORCE_CONVERGE_KEYWORDS)
+
+
+def is_assistant_locking_plan(reply: Optional[str]) -> bool:
+    """判断 AI 回复本身是否已明确宣称锁定方案/开始生成，防止嘴上说生成但未置 converged。"""
+    if not reply:
+        return False
+    return any(kw in reply for kw in ASSISTANT_LOCK_KEYWORDS)
+
+
+def has_valid_classes(config: Optional[Dict[str, Any]]) -> bool:
+    """判断检测配置中是否已有非空 classes。"""
+    if not isinstance(config, dict):
+        return False
+    classes = config.get("classes")
+    return isinstance(classes, list) and len(classes) > 0
+
+
+# ---------------------------------------------------------------------------
 # Response DTO
 # ---------------------------------------------------------------------------
 
@@ -257,34 +343,20 @@ class NegotiationOrchestrator:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
-        # 强制收敛：当用户明确要求直接生成配置时，强制收敛
-        force_converge_keywords = [
-            "直接生成", "直接生成配置", "跳过追问", "不需要追问了",
-            "可以了", "没问题", "就这样", "确认", "开始训练"
-        ]
-        force_converged = (
-            message and any(kw in message for kw in force_converge_keywords)
-        )
+        # 强制收敛：用户明确要求按此配置生成，或 AI 已宣称锁定配置时，确保收敛并生成完整配置
+        force_converged = is_user_confirming_generation(message) or is_assistant_locking_plan(agent_a_response.reply)
         final_converged = force_converged or agent_a_response.converged
 
-        # 强制收敛时，调用 Agent B 生成最终配置
-        if force_converged and agent_a_response.intent_update and updated_config is None:
-            try:
-                context = self._build_conversation_context(conv.messages or [], message)
-                if user_description:
-                    context = f"用户原始需求描述：{user_description}\n\n{context}"
-                updated_config = self.agent_b.generate_config(
-                    intent_summary=agent_a_response.intent_update,
-                    conversation_context=context,
-                )
-                conv.current_config = updated_config
-                conv.algorithm_hints = updated_config.get("algorithm_hints")
-                logger.info("Force converged: Agent B generated final config")
-            except Exception as exc:
-                logger.warning("Force converge Agent B config generation failed: %s", exc)
-                if initial_understanding:
-                    updated_config = self._fallback_config_from_vlm(initial_understanding)
-                    conv.current_config = updated_config
+        # 收敛或仍无有效检测类别时，兜底调用 Agent B 生成最终配置
+        if final_converged and (updated_config is None or not has_valid_classes(conv.current_config)):
+            updated_config = self.generate_or_fallback_config(
+                conv=conv,
+                intent_update=agent_a_response.intent_update,
+                latest_message=message,
+                latest_reply=agent_a_response.reply,
+                user_description=user_description,
+                initial_understanding=initial_understanding,
+            )
 
         messages.append({
             "role": "assistant",
@@ -502,16 +574,138 @@ class NegotiationOrchestrator:
 
         return " | ".join(parts) if parts else "无"
 
+    def build_effective_intent_summary(
+        self,
+        conv: NegotiationConversation,
+        intent_update: Optional[Dict[str, Any]],
+        user_description: Optional[str],
+        latest_message: Optional[str],
+        latest_reply: Optional[str],
+        initial_understanding: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """当 Agent A 本轮未输出或仅输出不完整 intent_update 时，合并历史与上下文合成完整意图摘要。"""
+        merged: Dict[str, Any] = dict(intent_update) if isinstance(intent_update, dict) else {}
+
+        # 若缺少 targets，优先从已有配置 / VLM 初始理解补全
+        if not merged.get("targets"):
+            targets = []
+            existing_classes = (conv.current_config or {}).get("classes") if isinstance(conv.current_config, dict) else None
+            if isinstance(existing_classes, list) and existing_classes:
+                for cls in existing_classes:
+                    if isinstance(cls, dict):
+                        name = cls.get("display_name_zh") or cls.get("class_name") or ""
+                        if name:
+                            targets.append({
+                                "name": name,
+                                "description": cls.get("display_prompt_zh") or cls.get("prompt") or name,
+                            })
+            elif initial_understanding:
+                vlm_intent = self._build_intent_from_vlm_result(initial_understanding)
+                targets = vlm_intent.get("targets") or []
+            if targets:
+                merged["targets"] = targets
+
+        # 合并之前轮次已经收集到的 algorithm_hints（事件/区域/规则/约束）
+        prev_hints = conv.algorithm_hints if isinstance(conv.algorithm_hints, dict) else {}
+        for k in ("events", "regions", "structured_rules", "extra_capabilities", "constraints"):
+            if not merged.get(k) and prev_hints.get(k):
+                merged[k] = prev_hints[k]
+
+        if user_description and not merged.get("user_description"):
+            merged["user_description"] = user_description
+        if latest_reply and not merged.get("confirmed_plan_summary"):
+            merged["confirmed_plan_summary"] = latest_reply[:600]
+        if latest_message and not merged.get("latest_user_confirmation"):
+            merged["latest_user_confirmation"] = latest_message[:300]
+        return merged
+
+    def generate_or_fallback_config(
+        self,
+        conv: NegotiationConversation,
+        intent_update: Optional[Dict[str, Any]],
+        latest_message: str,
+        latest_reply: str = "",
+        user_description: Optional[str] = None,
+        initial_understanding: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """调用 Agent B 生成完整检测配置；若失败或返回空类别则回退至已有配置/VLM兜底。"""
+        effective_intent = self.build_effective_intent_summary(
+            conv=conv,
+            intent_update=intent_update,
+            user_description=user_description,
+            latest_message=latest_message,
+            latest_reply=latest_reply,
+            initial_understanding=initial_understanding,
+        )
+        context = self._build_conversation_context(conv.messages or [], latest_message, latest_reply)
+        if user_description:
+            context = f"用户原始需求描述：{user_description}\n\n{context}"
+
+        updated_config: Optional[Dict[str, Any]] = None
+        try:
+            updated_config = self.agent_b.generate_config(
+                intent_summary=effective_intent,
+                conversation_context=context,
+            )
+            if has_valid_classes(updated_config):
+                conv.current_config = updated_config
+                conv.algorithm_hints = updated_config.get("algorithm_hints")
+                logger.info("Agent B generated valid config with %d classes", len(updated_config.get("classes", [])))
+                return updated_config
+            logger.warning("Agent B returned config without classes, falling back")
+        except Exception as exc:
+            logger.warning("Agent B config generation failed: %s", exc)
+
+        # 兜底 1：已有有效配置保留并补充结构化 hints
+        if has_valid_classes(conv.current_config):
+            updated_config = dict(conv.current_config)
+        # 兜底 2：VLM 初始理解
+        elif initial_understanding and initial_understanding.get("classes"):
+            updated_config = self._fallback_config_from_vlm(initial_understanding)
+        # 兜底 3：从 effective_intent.targets 直接构造基础配置
+        elif effective_intent.get("targets"):
+            fallback_classes = []
+            for idx, t in enumerate(effective_intent["targets"]):
+                if not isinstance(t, dict):
+                    continue
+                zh_name = str(t.get("name") or f"target_{idx + 1}").strip()
+                desc = str(t.get("description") or zh_name).strip()
+                fallback_classes.append({
+                    "class_name": f"target_{idx + 1}",
+                    "display_name_zh": zh_name,
+                    "prompt": desc,
+                    "display_prompt_zh": desc,
+                    "negative_prompt": "",
+                    "display_negative_prompt_zh": "",
+                })
+            if fallback_classes:
+                updated_config = self._fallback_config_from_vlm({"classes": fallback_classes})
+
+        if updated_config is not None:
+            hints = dict(updated_config.get("algorithm_hints") or {})
+            for k in ("events", "regions", "structured_rules", "extra_capabilities", "constraints"):
+                if effective_intent.get(k) and not hints.get(k):
+                    hints[k] = effective_intent[k]
+            if hints:
+                updated_config["algorithm_hints"] = hints
+            conv.current_config = updated_config
+            conv.algorithm_hints = updated_config.get("algorithm_hints")
+        return updated_config
+
     @staticmethod
     def _build_conversation_context(
-        history: List[Dict[str, Any]], current_message: str
+        history: List[Dict[str, Any]],
+        current_message: str,
+        latest_reply: str = "",
     ) -> str:
-        """构建精简对话上下文给 Agent B"""
-        if not history:
-            return f"用户对话摘要：\n- {current_message}"
-        # 最近 5 轮用户消息作为上下文
-        user_msgs = [
-            m["content"] for m in history if m and m.get("role") == "user"
-        ][-5:]
-        user_msgs.append(current_message)
-        return "用户对话摘要：\n" + "\n".join(f"- {m}" for m in user_msgs)
+        """构建完整对话上下文（含用户与 AI 确认的方案要点）给 Agent B"""
+        lines: List[str] = []
+        recent = [m for m in (history or []) if isinstance(m, dict) and m.get("content")][-10:]
+        for m in recent:
+            role_label = "用户" if m.get("role") == "user" else "AI顾问"
+            lines.append(f"- {role_label}：{str(m['content'])[:400]}")
+        if current_message and current_message != "__INIT__":
+            lines.append(f"- 用户：{current_message[:400]}")
+        if latest_reply:
+            lines.append(f"- AI顾问：{latest_reply[:500]}")
+        return "完整需求协商对话：\n" + ("\n".join(lines) if lines else "- 无")

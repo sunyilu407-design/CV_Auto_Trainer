@@ -107,10 +107,8 @@ CONFIG_GENERATOR_SYSTEM_PROMPT = """\
    - 优先从 CLIP 训练分布常见词中选择
    - 禁止抽象词（danger/safety/zone/violation）
    - 禁止状态/动作词（running/working）
-2. `prompt`：简短英文名词短语（1-4 个词），这是交给 YOLO-World set_classes() 的文本
-3. `prompt_aliases`：3-5 个同义词/等价描述（短名词），用于扩大召回
-   - 最多 5 个（超过反而会降低检测置信度）
-   - 覆盖不同方面（名称、形状、材质、功能），不要冗余颜色变体
+2. `prompt`：简短高频英文视觉名词（1-2 个词最佳，如 `tire`、`wheel`、`truck`、`wheel chock`、`rubber wedge`，避免冗长复合短语降低 CLIP 召回）
+3. `prompt_aliases`：2-3 个简洁同义词/外形描述（最多 3 个，避免过多相近长词稀释 YOLO-World 分类注意力）
 4. `negative_prompt`：容易混淆但不应检测的排除项
 5. `color_hint`：主要颜色特征
 6. `display_name_zh`：中文展示名（简洁）

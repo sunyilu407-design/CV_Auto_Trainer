@@ -12,22 +12,32 @@ def _unique_non_empty(items: List[str]) -> List[str]:
 
 
 def _is_oil_nozzle_compartment_scene(user_description: str) -> bool:
+    """仅当用户明确同时提到加油枪/鹤管与仓位/插入配对逻辑时才视为插枪仓位配对场景，不再泛化劫持。"""
     return any(tok in user_description for tok in ("加油枪", "鹤管", "油枪", "发油", "插枪")) and any(
-        tok in user_description for tok in ("仓位", "仓口", "油罐", "插入", "槽车", "车辆")
+        tok in user_description for tok in ("仓位", "仓口", "插入", "插枪", "对位")
     )
 
 
+def _is_wheel_chock_pairing_scene(user_description: str) -> bool:
+    """仅当用户明确要求「轮胎/停稳 + 缺少/未放/前后配对」时才推导成对缺失规则；单纯说「识别三角木」绝不强行加轮胎！"""
+    has_chock = any(tok in user_description for tok in ("三角木", "轮挡", "车轮挡块", "止轮器", "wheel_chock"))
+    has_pairing_intent = any(
+        tok in user_description for tok in ("轮胎", "车轮", "停稳", "前后", "两侧", "未放", "缺少", "是否放置", "有没有放")
+    )
+    return has_chock and has_pairing_intent
+
+
 def _is_wheel_chock_scene(user_description: str) -> bool:
-    return any(tok in user_description for tok in ("三角木", "轮挡", "车轮挡块", "止轮器", "wheel_chock"))
+    return _is_wheel_chock_pairing_scene(user_description)
 
 
 def _detect_scenario_type(user_description: str) -> str:
     desc = user_description.lower()
-    if _is_wheel_chock_scene(user_description):
+    if _is_wheel_chock_pairing_scene(user_description):
         return "safety_compliance"
     if _is_oil_nozzle_compartment_scene(user_description):
         return "safety_compliance"
-    if any(token in user_description for token in ("仓位", "占位", "占用", "空位")):
+    if any(token in user_description for token in ("占位", "占用", "空位", "货位")):
         return "occupancy_monitoring"
     if any(token in user_description for token in ("安全帽", "工帽", "反光衣", "劳保", "静电接地")):
         return "safety_compliance"
@@ -450,86 +460,84 @@ def _build_v2_rules_and_lines(
     target_names = [t.get("class_name", "") for t in targets if t.get("class_name")]
     primary_target = target_names[0] if target_names else "target"
 
-    if _is_wheel_chock_scene(user_description):
-        tire_cls = next((c for c in target_names if any(k in c.lower() for k in ("tire", "wheel", "truck"))), primary_target)
-        chock_cls = next((c for c in target_names if any(k in c.lower() for k in ("chock", "wedge", "block"))), "wheel_chock")
-        if chock_cls == tire_cls and len(target_names) > 1:
-            chock_cls = target_names[1]
-        rules.append(
-            {
-                "rule_id": "rule_wheel_chock_missing",
-                "rule_type": "co_occurrence_absence",
-                "event_code": "missing_wheel_chock",
-                "name": "车辆停稳后轮胎前后缺少三角木告警",
-                "target_class": tire_cls,
-                "required_class": chock_cls,
-                "spatial_relation": "flanking_both_sides",
-                "trigger_when": "absent",
-                "min_count": 2,
-                "max_distance_norm": 0.25,
-                "require_stationary": True,
-                "stationary_seconds": max(3, duration_seconds),
-                "duration_seconds": duration_seconds,
-                "cooldown_seconds": 30,
-                "min_consecutive_frames": 2,
-            }
-        )
-        return rules, lines
-
-    if _is_oil_nozzle_compartment_scene(user_description):
-        nozzle_cls = next((c for c in target_names if any(k in c.lower() for k in ("nozzle", "arm", "gun", "pipe"))), primary_target)
-        comp_cls = next((c for c in target_names if any(k in c.lower() for k in ("compart", "hatch", "tank", "slot"))), "tank_compartment")
-        if comp_cls == nozzle_cls and len(target_names) > 1:
-            comp_cls = target_names[1]
-        rules.append(
-            {
-                "rule_id": "rule_nozzle_inserted",
-                "rule_type": "co_occurrence_absence",
-                "event_code": "nozzle_inserted_confirmed",
-                "name": "加油枪正常插入仓位确认",
-                "target_class": nozzle_cls,
-                "required_class": comp_cls,
-                "spatial_relation": "overlap",
-                "trigger_when": "present",
-                "min_count": 1,
-                "min_iou": 0.02,
-                "duration_seconds": duration_seconds,
-                "cooldown_seconds": 15,
-                "min_consecutive_frames": 2,
-            }
-        )
-        rules.append(
-            {
-                "rule_id": "rule_nozzle_not_inserted",
-                "rule_type": "co_occurrence_absence",
-                "event_code": "nozzle_not_inserted_alert",
-                "name": "加油枪未正常插入仓位告警",
-                "target_class": nozzle_cls,
-                "required_class": comp_cls,
-                "spatial_relation": "overlap",
-                "trigger_when": "absent",
-                "min_count": 1,
-                "min_iou": 0.02,
-                "duration_seconds": max(2, duration_seconds),
-                "cooldown_seconds": 30,
-                "min_consecutive_frames": 2,
-            }
-        )
-        if any(tok in user_description for tok in ("编号", "仓号", "车牌", "编码", "OCR", "ocr")):
+    if _is_wheel_chock_pairing_scene(user_description) and len(target_names) >= 2:
+        tire_cls = next((c for c in target_names if any(k in c.lower() for k in ("tire", "wheel", "truck")) and "chock" not in c.lower()), "")
+        chock_cls = next((c for c in target_names if any(k in c.lower() for k in ("chock", "wedge", "block"))), "")
+        if tire_cls and chock_cls and tire_cls != chock_cls:
             rules.append(
                 {
-                    "rule_id": "rule_compartment_code_check",
-                    "rule_type": "ocr_or_code_match",
-                    "event_code": "compartment_code_mismatch",
-                    "name": "仓位编号/编码核对",
-                    "target_class": comp_cls,
-                    "match_mode": "regex",
-                    "pattern": r"^[A-Z0-9#\-]{1,12}$",
-                    "alert_on_mismatch": True,
-                    "cooldown_seconds": 20,
+                    "rule_id": "rule_wheel_chock_missing",
+                    "rule_type": "co_occurrence_absence",
+                    "event_code": "missing_wheel_chock",
+                    "name": "车辆停稳后轮胎前后缺少三角木告警",
+                    "target_class": tire_cls,
+                    "required_class": chock_cls,
+                    "spatial_relation": "flanking_both_sides",
+                    "trigger_when": "absent",
+                    "min_count": 2,
+                    "max_distance_norm": 0.25,
+                    "require_stationary": True,
+                    "stationary_seconds": max(3, duration_seconds),
+                    "duration_seconds": duration_seconds,
+                    "cooldown_seconds": 30,
+                    "min_consecutive_frames": 2,
                 }
             )
-        return rules, lines
+            return rules, lines
+
+    if _is_oil_nozzle_compartment_scene(user_description) and len(target_names) >= 2:
+        nozzle_cls = next((c for c in target_names if any(k in c.lower() for k in ("nozzle", "arm", "gun", "pipe"))), "")
+        comp_cls = next((c for c in target_names if any(k in c.lower() for k in ("compart", "hatch", "tank", "slot"))), "")
+        if nozzle_cls and comp_cls and nozzle_cls != comp_cls:
+            rules.append(
+                {
+                    "rule_id": "rule_nozzle_inserted",
+                    "rule_type": "co_occurrence_absence",
+                    "event_code": "nozzle_inserted_confirmed",
+                    "name": "加油枪正常插入仓位确认",
+                    "target_class": nozzle_cls,
+                    "required_class": comp_cls,
+                    "spatial_relation": "overlap",
+                    "trigger_when": "present",
+                    "min_count": 1,
+                    "min_iou": 0.02,
+                    "duration_seconds": duration_seconds,
+                    "cooldown_seconds": 15,
+                    "min_consecutive_frames": 2,
+                }
+            )
+            rules.append(
+                {
+                    "rule_id": "rule_nozzle_not_inserted",
+                    "rule_type": "co_occurrence_absence",
+                    "event_code": "nozzle_not_inserted_alert",
+                    "name": "加油枪未正常插入仓位告警",
+                    "target_class": nozzle_cls,
+                    "required_class": comp_cls,
+                    "spatial_relation": "overlap",
+                    "trigger_when": "absent",
+                    "min_count": 1,
+                    "min_iou": 0.02,
+                    "duration_seconds": max(2, duration_seconds),
+                    "cooldown_seconds": 30,
+                    "min_consecutive_frames": 2,
+                }
+            )
+            if any(tok in user_description for tok in ("编号", "仓号", "车牌", "编码", "OCR", "ocr")):
+                rules.append(
+                    {
+                        "rule_id": "rule_compartment_code_check",
+                        "rule_type": "ocr_or_code_match",
+                        "event_code": "compartment_code_mismatch",
+                        "name": "仓位编号/编码核对",
+                        "target_class": comp_cls,
+                        "match_mode": "regex",
+                        "pattern": r"^[A-Z0-9#\-]{1,12}$",
+                        "alert_on_mismatch": True,
+                        "cooldown_seconds": 20,
+                    }
+                )
+            return rules, lines
 
     if any(tok in user_description for tok in ("安全帽", "工帽")) and any(tok in user_description for tok in ("未戴", "未佩戴", "没戴", "缺少")):
         person_cls = next((c for c in target_names if any(k in c.lower() for k in ("person", "worker"))), primary_target)
@@ -716,26 +724,226 @@ def _build_implementation_steps_zh(
     ]
 
 
-def build_algorithm_plan(user_description: str, vlm_result: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    scenario_type = _detect_scenario_type(user_description)
+def _hints_request_full_frame(algorithm_hints: Optional[Dict[str, Any]]) -> bool:
+    """判断阶段 2 协商是否明确要求“全画面检测、不做区域限定”。"""
+    if not isinstance(algorithm_hints, dict):
+        return False
+    regions = algorithm_hints.get("regions") or []
+    for r in regions:
+        if isinstance(r, dict):
+            text = " ".join(str(r.get(k) or "") for k in ("region_id", "name", "label", "purpose")).lower()
+            if any(tok in text for tok in ("full_frame", "anywhere", "全画面", "不做区域", "无区域")):
+                return True
+    for r in (algorithm_hints.get("structured_rules") or []):
+        if isinstance(r, dict):
+            rel = str(r.get("spatial_relation") or "").lower()
+            if rel in ("anywhere_in_frame", "full_frame"):
+                return True
+    return False
+
+
+def _build_rules_from_algorithm_hints(
+    algorithm_hints: Optional[Dict[str, Any]],
+    targets: List[Dict[str, Any]],
+    regions: List[Dict[str, Any]],
+    default_duration: int,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    严格将阶段 2 需求协商确认的 `algorithm_hints.structured_rules` 翻译为标准 V2 可执行规则，
+    确保“阶段 2 协商什么，阶段 3 能力草案就忠实展示并编译什么”，不再被硬编码关键词劫持。
+    """
+    if not isinstance(algorithm_hints, dict):
+        return [], []
+    raw_rules = algorithm_hints.get("structured_rules") or []
+    if not isinstance(raw_rules, list) or not raw_rules:
+        return [], []
+
+    target_names = [t.get("class_name", "") for t in targets if t.get("class_name")]
+    primary_target = target_names[0] if target_names else "target"
+    first_region_id = regions[0]["region_id"] if regions else None
+    hint_events = algorithm_hints.get("events") or []
+    default_event_name = ""
+    if hint_events and isinstance(hint_events[0], dict):
+        default_event_name = str(hint_events[0].get("name_zh") or hint_events[0].get("name") or "").strip()
+
+    # 先提取独立的修饰型规则（cooldown / stationary_guard）以便合并到主规则
+    global_cooldown: Optional[int] = None
+    global_stationary_sec: Optional[int] = None
+    main_items: List[Dict[str, Any]] = []
+    for item in raw_rules:
+        if not isinstance(item, dict):
+            continue
+        rt = str(item.get("rule_type") or "").strip().lower()
+        if rt == "cooldown":
+            if item.get("cooldown_seconds") is not None:
+                global_cooldown = int(item["cooldown_seconds"])
+            continue
+        if rt in ("stationary_guard", "stationary_check") and len(raw_rules) > 1:
+            if item.get("stationary_seconds") is not None or item.get("duration_seconds") is not None:
+                global_stationary_sec = int(item.get("stationary_seconds") or item.get("duration_seconds") or 3)
+            continue
+        main_items.append(item)
+
+    if not main_items:
+        main_items = [r for r in raw_rules if isinstance(r, dict)]
+
+    op_alias = {
+        "presence_duration": "region_presence_duration",
+        "region_presence_duration": "region_presence_duration",
+        "presence_check": "co_occurrence_absence",
+        "co_occurrence_absence": "co_occurrence_absence",
+        "missing_object": "co_occurrence_absence",
+        "stationary_guard": "object_stationary",
+        "stationary_check": "object_stationary",
+        "object_stationary": "object_stationary",
+        "region_enter": "region_enter",
+        "region_exit": "region_exit",
+        "line_crossing": "line_crossing",
+        "region_count_threshold": "region_count_threshold",
+        "object_proximity": "object_proximity",
+        "ocr_or_code_match": "ocr_or_code_match",
+        "custom_python_rule": "custom_python_rule",
+    }
+
+    rules: List[Dict[str, Any]] = []
+    lines: List[Dict[str, Any]] = []
+    for idx, item in enumerate(main_items, start=1):
+        raw_rt = str(item.get("rule_type") or "region_presence_duration").strip().lower()
+        rtype = op_alias.get(raw_rt, "region_presence_duration")
+
+        t_cls = str(item.get("target_class") or primary_target).strip()
+        if target_names and t_cls not in target_names:
+            t_cls = primary_target
+
+        req_cls = str(item.get("required_class") or "").strip()
+        if rtype == "co_occurrence_absence" and (not req_cls or req_cls == t_cls or (target_names and req_cls not in target_names)):
+            rtype = "region_presence_duration"
+            req_cls = ""
+
+        dur = int(item.get("duration_seconds") if item.get("duration_seconds") is not None else default_duration)
+        cd = int(
+            item.get("cooldown_seconds")
+            if item.get("cooldown_seconds") is not None
+            else (global_cooldown if global_cooldown is not None else 30)
+        )
+        rule_name = str(item.get("name") or (default_event_name if idx == 1 and default_event_name else f"规则{idx}")).strip()
+        event_code = str(item.get("event_code") or f"event_{t_cls}_{idx}").strip()
+
+        rule: Dict[str, Any] = {
+            "rule_id": str(item.get("rule_id") or f"rule_negotiated_{idx}"),
+            "rule_type": rtype,
+            "event_code": event_code,
+            "name": rule_name,
+            "target_class": t_cls,
+            "duration_seconds": dur,
+            "cooldown_seconds": cd,
+            "min_consecutive_frames": int(item.get("min_consecutive_frames") or 2),
+        }
+
+        if rtype in ("region_presence_duration", "region_enter", "region_exit", "region_count_threshold"):
+            rule["region_id"] = item.get("region_id") if item.get("region_id") is not None else first_region_id
+        if rtype == "co_occurrence_absence":
+            rule["required_class"] = req_cls
+            rel = str(item.get("spatial_relation") or "near").strip()
+            rule["spatial_relation"] = rel if rel in ("overlap", "inside", "above", "near", "flanking_both_sides") else "near"
+            rule["trigger_when"] = str(item.get("trigger_when") or "absent").strip()
+            if item.get("require_stationary") or global_stationary_sec is not None:
+                rule["require_stationary"] = True
+                rule["stationary_seconds"] = int(item.get("stationary_seconds") or global_stationary_sec or 3)
+            if first_region_id:
+                rule["region_id"] = first_region_id
+        elif rtype == "line_crossing":
+            line_id = str(item.get("line_id") or f"line_{idx}")
+            rule["line_id"] = line_id
+            rule["direction"] = str(item.get("direction") or "both")
+            lines.append({"line_id": line_id, "name": rule_name or "警戒拌线", "points": [[0.2, 0.5], [0.8, 0.5]]})
+        elif rtype == "region_count_threshold":
+            rule["operator"] = str(item.get("operator") or ">=")
+            rule["threshold"] = int(item.get("threshold") if item.get("threshold") is not None else 1)
+        elif rtype == "object_proximity":
+            rule["secondary_class"] = str(item.get("secondary_class") or (target_names[1] if len(target_names) > 1 else t_cls))
+            rule["max_distance_norm"] = float(item.get("max_distance_norm") or 0.2)
+        elif rtype == "ocr_or_code_match":
+            rule["match_mode"] = str(item.get("match_mode") or "regex")
+            rule["pattern"] = str(item.get("pattern") or r"^[A-Za-z0-9\u4e00-\u9fff\-]{2,16}$")
+
+        rules.append(rule)
+
+    return rules, lines
+
+
+def build_algorithm_plan(
+    user_description: str,
+    vlm_result: Optional[Dict[str, Any]],
+    algorithm_hints: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    scenario_type = (
+        str(algorithm_hints.get("scenario_type") or "").strip()
+        if isinstance(algorithm_hints, dict)
+        else ""
+    ) or _detect_scenario_type(user_description)
     duration_seconds = _extract_duration_seconds(user_description)
     targets = _build_targets(vlm_result, user_description)
     primary_target = targets[0]["class_name"] if targets else "target"
-    regions = _build_regions(user_description)
+
+    if _hints_request_full_frame(algorithm_hints):
+        regions: List[Dict[str, Any]] = []
+    elif isinstance(algorithm_hints, dict) and algorithm_hints.get("regions"):
+        regions = []
+        for idx, r in enumerate(algorithm_hints["regions"], start=1):
+            if not isinstance(r, dict):
+                continue
+            rlabel = str(r.get("label") or r.get("name") or f"监测区域{idx}").strip()
+            regions.append({
+                "region_id": str(r.get("region_id") or f"zone_{idx}"),
+                "name": rlabel,
+                "label": rlabel,
+                "source": "negotiated",
+                "purpose_zh": str(r.get("purpose") or ""),
+            })
+    else:
+        regions = _build_regions(user_description)
+
     events = _build_events(
         user_description=user_description,
         scenario_type=scenario_type,
         primary_target=primary_target,
         regions=regions,
     )
-    rules, lines = _build_v2_rules_and_lines(
-        user_description=user_description,
-        scenario_type=scenario_type,
+
+    hint_rules, hint_lines = _build_rules_from_algorithm_hints(
+        algorithm_hints=algorithm_hints,
         targets=targets,
         regions=regions,
-        events=events,
-        duration_seconds=duration_seconds,
+        default_duration=duration_seconds,
     )
+    if hint_rules:
+        rules, lines = hint_rules, hint_lines
+        if rules[0].get("duration_seconds") is not None:
+            duration_seconds = int(rules[0]["duration_seconds"])
+        events = [
+            {
+                "event_type": r["rule_type"],
+                "event_code": r["event_code"],
+                "name": r["name"],
+                "trigger": {
+                    "target_class": r.get("target_class", primary_target),
+                    "region_id": r.get("region_id") or "full_frame",
+                    "temporal_constraint_id": "primary_duration",
+                },
+            }
+            for r in rules
+        ]
+    else:
+        rules, lines = _build_v2_rules_and_lines(
+            user_description=user_description,
+            scenario_type=scenario_type,
+            targets=targets,
+            regions=regions,
+            events=events,
+            duration_seconds=duration_seconds,
+        )
+
     negotiation_summary = _build_negotiation_summary(
         user_description=user_description,
         targets=targets,

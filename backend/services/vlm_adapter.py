@@ -190,8 +190,13 @@ SYSTEM_PROMPT_TEMPLATE = """
 """
 
 
-# Provider 默认配置（使用各厂家最新多模态模型，2026年4月）
+# Provider 默认配置（使用各厂家最新多模态模型 + 本地自托管 vLLM / Ollama）
 PROVIDER_CONFIG = {
+    "qwen": {
+        "api_format": "openai",
+        "model": "qwen2.5-vl-72b-instruct",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    },
     "openai": {
         "api_format": "openai",
         "model": "gpt-4.1",
@@ -221,6 +226,16 @@ PROVIDER_CONFIG = {
         "api_format": "anthropic",
         "model": "claude-sonnet-4-6",
         "base_url": "https://api.anthropic.com/v1",
+    },
+    "local_vllm": {
+        "api_format": "openai",
+        "model": "Qwen/Qwen2.5-VL-7B-Instruct",
+        "base_url": "http://127.0.0.1:8001/v1",
+    },
+    "local_ollama": {
+        "api_format": "openai",
+        "model": "qwen2.5vl:7b",
+        "base_url": "http://127.0.0.1:11434/v1",
     },
     "custom": {
         "api_format": "openai",  # 默认，可切换
@@ -291,6 +306,7 @@ class OpenAICompatibleBackend(VLMBackend):
         temperature: Optional[float] = None,
         top_p: Optional[float] = None,
         stop: Optional[list[str]] = None,
+        response_format: Optional[dict] = None,
     ) -> str:
         payload: dict = {
             "model": self.model,
@@ -303,14 +319,27 @@ class OpenAICompatibleBackend(VLMBackend):
             payload["top_p"] = top_p
         if stop:
             payload["stop"] = stop
+        if response_format is not None:
+            payload["response_format"] = response_format
+        auth_headers = {"Authorization": f"Bearer {self.api_key or 'EMPTY'}"}
         resp = httpx.post(
             f"{self.base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers=auth_headers,
             json=payload,
-            timeout=60,
+            timeout=90,
         )
+        # 部分中转站/旧模型不支持 response_format，自动降级重试一次
+        if response_format is not None and resp.status_code in (400, 422):
+            payload.pop("response_format", None)
+            resp = httpx.post(
+                f"{self.base_url}/chat/completions",
+                headers=auth_headers,
+                json=payload,
+                timeout=90,
+            )
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+        msg = resp.json()["choices"][0]["message"]
+        return msg.get("content") or ""
 
     def stream_call_api(
         self,
@@ -368,7 +397,7 @@ class OpenAICompatibleBackend(VLMBackend):
             }
             resp = httpx.post(
                 f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                headers={"Authorization": f"Bearer {self.api_key or 'EMPTY'}"},
                 json=payload,
                 timeout=30,
             )
@@ -751,6 +780,329 @@ class VLMAdapter:
                 "请适当降低 confidence，并在 prompt 中使用更保守的描述。"
             )
         return "\n".join(parts)
+
+    @staticmethod
+    def _clean_json_text(text: str) -> str:
+        """去除 thinking 标签、代码块围栏、尾逗号与单行注释。"""
+        s = (text or "").strip()
+        # 去掉部分推理型 VLM 泄漏到正文的 <think>...</think>
+        s = re.sub(r"<think>[\s\S]*?</think>", "", s, flags=re.IGNORECASE).strip()
+        fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", s, flags=re.IGNORECASE)
+        if fence:
+            s = fence.group(1).strip()
+        elif s.startswith("```"):
+            s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE).strip()
+            s = re.sub(r"\s*```$", "", s).strip()
+        start = s.find("{")
+        if start != -1:
+            s = s[start:]
+        # 去掉对象/数组闭合前的尾逗号
+        s = re.sub(r",(\s*[}\]])", r"\1", s)
+        return s
+
+    @classmethod
+    def _parse_vlm_preview_json(cls, raw: str) -> tuple[Optional[dict], bool]:
+        """
+        对 VLM 预演输出做多层容错解析，返回 (parsed_dict | None, was_truncated_or_repaired)。
+        绝不把原始 JSON 源码字符串直接泄漏到展示字段中。
+        """
+        cleaned = cls._clean_json_text(raw)
+        if not cleaned:
+            return None, True
+
+        # 1. 标准解析（截取到最后一个 }）
+        end = cleaned.rfind("}")
+        if end > 0:
+            candidate = re.sub(r",(\s*[}\]])", r"\1", cleaned[: end + 1])
+            try:
+                obj = json.loads(candidate)
+                if isinstance(obj, dict):
+                    return obj, False
+            except json.JSONDecodeError:
+                pass
+
+        # 2. 尝试修复截断的 JSON（补齐未闭合的数组/对象）
+        repaired = cls._try_repair_truncated_json(cleaned)
+        if isinstance(repaired, dict):
+            # 过滤掉被截断的半残 detection（例如 bbox 只有 1~3 个数字）
+            if isinstance(repaired.get("detections"), list):
+                valid_dets = []
+                for d in repaired["detections"]:
+                    if not isinstance(d, dict):
+                        continue
+                    box = d.get("bbox_xyxy_norm") or d.get("bbox") or d.get("bbox_2d") or d.get("box_2d")
+                    if box is not None and (not isinstance(box, list) or len(box) != 4):
+                        continue
+                    valid_dets.append(d)
+                repaired["detections"] = valid_dets
+            return repaired, True
+
+        # 3. 字段级抢救：从受损/截断 JSON 中安全提取关键字段与完整的 detection 对象
+        salvaged = cls._salvage_preview_fields(cleaned)
+        if salvaged:
+            return salvaged, True
+
+        return None, True
+
+    @staticmethod
+    def _try_repair_truncated_json(text: str) -> Optional[dict]:
+        """尝试将中途被 max_tokens 截断的 JSON 裁到最后一个完整结构并补齐闭合括号。"""
+        s = text.strip()
+        if not s.startswith("{"):
+            return None
+
+        # 逐字符追踪是否在字符串内，记录栈结构与每个安全截断点
+        candidates: list[str] = []
+        in_str = False
+        escape = False
+        stack: list[str] = []
+        last_safe_indices: list[int] = []
+
+        for idx, ch in enumerate(s):
+            if escape:
+                escape = False
+                continue
+            if ch == "\\" and in_str:
+                escape = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]":
+                if stack and stack[-1] == ch:
+                    stack.pop()
+                last_safe_indices.append(idx + 1)
+            elif ch == ",":
+                last_safe_indices.append(idx)
+
+        # 从靠后的安全截断点往前尝试补齐闭合括号
+        for cut in reversed(last_safe_indices[-12:]):
+            prefix = s[:cut].rstrip().rstrip(",")
+            # 重新计算未闭合栈
+            st: list[str] = []
+            ins = False
+            esc = False
+            for ch in prefix:
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\" and ins:
+                    esc = True
+                    continue
+                if ch == '"':
+                    ins = not ins
+                    continue
+                if ins:
+                    continue
+                if ch == "{":
+                    st.append("}")
+                elif ch == "[":
+                    st.append("]")
+                elif ch in "}]" and st and st[-1] == ch:
+                    st.pop()
+            if ins:
+                continue
+            closed = prefix + "".join(reversed(st))
+            closed = re.sub(r",(\s*[}\]])", r"\1", closed)
+            candidates.append(closed)
+
+        for cand in candidates:
+            try:
+                obj = json.loads(cand)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                continue
+        return None
+
+    @staticmethod
+    def _salvage_preview_fields(text: str) -> Optional[dict]:
+        """当 JSON 存在未转义引号或截断无法整体 loads 时，提取已完整生成的语义字段和检测框。"""
+        def _extract_str(key: str) -> str:
+            m = re.search(rf'"{re.escape(key)}"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+            if not m:
+                return ""
+            try:
+                return json.loads(f'"{m.group(1)}"')
+            except Exception:
+                return m.group(1)
+
+        scene = _extract_str("scene_summary_zh")
+        verdict = _extract_str("rule_verdict")
+        verdict_label = _extract_str("rule_verdict_label_zh")
+        analysis = _extract_str("rule_analysis_zh")
+        risk = _extract_str("scheme_risk_zh")
+
+        # 抢救 detections 数组中每一个完整的 {...} 对象
+        detections: list[dict] = []
+        det_pos = text.find('"detections"')
+        if det_pos != -1:
+            arr_start = text.find("[", det_pos)
+            if arr_start != -1:
+                depth = 0
+                in_str = False
+                esc = False
+                obj_start = -1
+                for i in range(arr_start + 1, len(text)):
+                    ch = text[i]
+                    if esc:
+                        esc = False
+                        continue
+                    if ch == "\\" and in_str:
+                        esc = True
+                        continue
+                    if ch == '"':
+                        in_str = not in_str
+                        continue
+                    if in_str:
+                        continue
+                    if ch == "{":
+                        if depth == 0:
+                            obj_start = i
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0 and obj_start != -1:
+                            snippet = re.sub(r",(\s*[}\]])", r"\1", text[obj_start : i + 1])
+                            try:
+                                item = json.loads(snippet)
+                                if isinstance(item, dict):
+                                    detections.append(item)
+                            except json.JSONDecodeError:
+                                pass
+                            obj_start = -1
+                    elif ch == "]" and depth == 0:
+                        break
+
+        if not (scene or analysis or detections):
+            return None
+
+        return {
+            "scene_summary_zh": scene,
+            "detections": detections,
+            "rule_verdict": verdict if verdict in ("trigger_alert", "normal", "not_applicable") else "normal",
+            "rule_verdict_label_zh": verdict_label or "VLM 语义预演完成（部分截断已自动修复）",
+            "rule_analysis_zh": analysis or scene,
+            "scheme_risk_zh": risk,
+        }
+
+    def preview_plan_with_vlm(
+        self,
+        image_base64: str,
+        image_name: str,
+        classes: list[dict],
+        algorithm_hints: Optional[dict] = None,
+        user_description: str = "",
+    ) -> dict:
+        """
+        需求协商阶段的「VLM 语义方案预演」：
+        让云端多模态 VLM 真实看图，结合已对齐的目标清单与业务规则，
+        判断画面里是否存在目标、给出大致定位框、推演当前帧按规则是否触发告警，帮助用户确认大体方案没理解偏。
+        """
+        targets_desc = []
+        for c in classes or []:
+            if not isinstance(c, dict):
+                continue
+            cname = c.get("class_name") or ""
+            zh = c.get("display_name_zh") or cname
+            prompt = c.get("display_prompt_zh") or c.get("prompt") or ""
+            targets_desc.append(f"- {zh} (`{cname}`): {prompt}")
+
+        hints = algorithm_hints if isinstance(algorithm_hints, dict) else {}
+        rules_json = json.dumps(
+            {
+                "structured_rules": hints.get("structured_rules") or [],
+                "events": hints.get("events") or [],
+                "regions": hints.get("regions") or [],
+                "constraints": hints.get("constraints") or [],
+            },
+            ensure_ascii=False,
+        )
+
+        # 把语义结论放前面、detections 放最后，即使极端情况下截断也能保留完整规则推演
+        system_prompt = (
+            "你是资深视觉算法方案验收专家。请根据用户协商好的「检测目标」和「业务规则」，"
+            "对提供的现场样图做一次直观的**方案语义预演**，帮助用户确认 AI 的理解和大体方案方向有没有偏。\n"
+            "要求：\n"
+            "1. 忠实看图：画面里真实存在的目标才列出，不要无中生有。\n"
+            "2. 对画面中真实存在的目标，必须尽量给出归一化坐标 `bbox_xyxy_norm: [x1, y1, x2, y2]`（0.00~1.00，保留2位小数，左上到右下）；"
+            "`class_name` 必须严格使用下方清单给出的英文 `class_name`；单图最多返回 10 个最主要目标。\n"
+            "3. 结合业务规则判断本帧：`trigger_alert`（预计触发告警）、`normal`（当前合规/正常）或 `not_applicable`（非作业场景/不满足前提）。\n"
+            "4. 若样图存在大面积水印、非真实作业场景、目标过小/遮挡等风险，在 `scheme_risk_zh` 中一句话提醒。\n"
+            "5. 严格只输出一个合法 JSON 对象，不要输出 Markdown 说明文字；字符串内部禁止出现未转义的英文双引号（中文请用「」）。\n"
+            "{\n"
+            '  "scene_summary_zh": "一句话描述画面真实场景（<=60字）",\n'
+            '  "rule_verdict": "trigger_alert | normal | not_applicable",\n'
+            '  "rule_verdict_label_zh": "简短判定结论（<=12字）",\n'
+            '  "rule_analysis_zh": "结合当前业务规则的大白话推演说明（<=100字）",\n'
+            '  "scheme_risk_zh": "如无明显风险填空字符串（<=60字）",\n'
+            '  "detections": [\n'
+            "    {\n"
+            '      "class_name": "严格填清单中的英文 class_name",\n'
+            '      "label_zh": "中文目标名",\n'
+            '      "bbox_xyxy_norm": [0.12, 0.20, 0.55, 0.82],\n'
+            '      "confidence": 0.9,\n'
+            '      "reason_zh": "简短视觉依据（<=18字）"\n'
+            "    }\n"
+            "  ]\n"
+            "}"
+        )
+        user_text = (
+            f"图片文件名：{image_name}\n"
+            f"用户原始需求：{user_description or '（以协商目标和规则为准）'}\n\n"
+            f"已确认检测目标：\n" + ("\n".join(targets_desc) if targets_desc else "- 暂无") + "\n\n"
+            f"已确认业务规则：\n{rules_json}\n\n"
+            "请直接输出严格合法的 JSON（不要省略 detections 中的 bbox_xyxy_norm）。"
+        )
+
+        user_content = self.backend.build_content([image_base64], user_text)
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        last_raw = ""
+        best_partial: Optional[dict] = None
+        for attempt in range(2):
+            call_kwargs: dict = {
+                # 推理型 VLM（如 *-flash / thinking）会与正文共享 max_tokens，给足 4096 防止半路截断
+                "max_tokens": 4096,
+                "temperature": 0.1 if attempt == 0 else 0.0,
+                "top_p": 0.9,
+            }
+            if isinstance(self.backend, OpenAICompatibleBackend):
+                call_kwargs["response_format"] = {"type": "json_object"}
+            raw = self.backend.call_api(messages, **call_kwargs)
+            last_raw = raw or ""
+            parsed, repaired = self._parse_vlm_preview_json(last_raw)
+            if parsed is not None:
+                if not repaired:
+                    return parsed
+                best_partial = parsed
+                # 若被截断且还没解析出任何 detection，重试一次争取完整结果
+                if parsed.get("detections") or attempt == 1:
+                    return parsed
+                continue
+
+        if best_partial is not None:
+            return best_partial
+
+        # 彻底非 JSON 的纯文本兜底：清理掉花括号碎片，避免把半截 JSON 源码展示给用户
+        clean_plain = re.sub(r"<think>[\s\S]*?</think>", "", last_raw, flags=re.IGNORECASE).strip()
+        if clean_plain.startswith("{") or clean_plain.startswith("```"):
+            raise ValueError("VLM 返回的 JSON 被截断或格式不完整，请重试或切换支持结构化输出的视觉模型（如 Qwen2.5-VL / GPT-4o / Gemini）")
+        return {
+            "scene_summary_zh": clean_plain[:180],
+            "detections": [],
+            "rule_verdict": "normal",
+            "rule_verdict_label_zh": "VLM 语义审图完成",
+            "rule_analysis_zh": clean_plain[:360],
+            "scheme_risk_zh": "当前 VLM 未按 JSON 返回定位坐标框，如需直观查看画框效果可切换「本地模型试检」或更换视觉定位能力更强的 VLM。",
+        }
 
     def _call_api(
         self,

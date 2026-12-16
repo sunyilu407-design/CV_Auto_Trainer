@@ -95,6 +95,7 @@ def scan_task_disk_state(task_id: str, upload_root: Optional[Path] = None) -> di
 class TaskCreate(BaseModel):
     name: str
     created_on_device: Optional[str] = None
+    user_description: Optional[str] = None
 
 
 class TaskSummaryResponse(BaseModel):
@@ -288,11 +289,15 @@ def create_task(
     current_user: dict = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
+    initial_wf = {}
+    if payload.user_description and payload.user_description.strip():
+        initial_wf["userDescription"] = payload.user_description.strip()
     task = Task(
         name=payload.name,
         owner_user_id=current_user["user_id"],
         current_stage="upload",
         completed_stages=[],
+        workflow_state=initial_wf or None,
         created_on_device=payload.created_on_device,
     )
     db.add(task)
@@ -470,6 +475,10 @@ def clone_task(
 @router.delete("/{task_id}")
 def delete_task(task_id: str, current_user: dict = Depends(require_auth), db: Session = Depends(get_db)):
     task = get_task_for_user(db, task_id, current_user)
+    # 先清理关联的需求协商对话，兼容 PostgreSQL 严格外键约束与已有表结构
+    db.query(NegotiationConversation).filter(
+        NegotiationConversation.task_id == task.id
+    ).delete(synchronize_session=False)
     db.delete(task)
     db.commit()
     return {"code": 0, "msg": "ok", "data": None}

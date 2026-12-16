@@ -29,68 +29,38 @@ interface ModelOption {
 }
 
 const TRAIN_MODELS: ModelOption[] = [
-  // ── YOLOv5 ────────────────────────────────────────────────────────────────
-  { value: 'yolov5n.pt', label: 'YOLOv5n', family: 'YOLOv5', map: '28.0', params: '1.9M', flops: '4.5G', fps: '450', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '极轻量' },
-  { value: 'yolov5s.pt', label: 'YOLOv5s', family: 'YOLOv5', map: '37.4', params: '7.2M', flops: '16.5G', fps: '370', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '成熟稳定' },
-  { value: 'yolov5m.pt', label: 'YOLOv5m', family: 'YOLOv5', map: '45.4', params: '21.2M', flops: '49G', fps: '230', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'yolov5l.pt', label: 'YOLOv5l', family: 'YOLOv5', map: '49.0', params: '46.5M', flops: '109G', fps: '140', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'yolov5x.pt', label: 'YOLOv5x', family: 'YOLOv5', map: '50.7', params: '86.7M', flops: '206G', fps: '85', tasks: ['检测'], tiers: ['server'] },
-
-  // ── YOLOv8 ────────────────────────────────────────────────────────────────
-  { value: 'yolov8n.pt', label: 'YOLOv8n', family: 'YOLOv8', map: '37.3', params: '3.2M', flops: '8.7G', fps: '520', tasks: ['检测', '分割', '姿态'], tiers: ['edge', 'desktop'], note: '推荐' },
-  { value: 'yolov8s.pt', label: 'YOLOv8s', family: 'YOLOv8', map: '44.9', params: '11.2M', flops: '28.6G', fps: '410', tasks: ['检测', '分割', '姿态'], tiers: ['edge', 'desktop'], note: '工业首选' },
-  { value: 'yolov8m.pt', label: 'YOLOv8m', family: 'YOLOv8', map: '50.2', params: '25.9M', flops: '79G', fps: '280', tasks: ['检测', '分割', '姿态'], tiers: ['desktop', 'server'] },
-  { value: 'yolov8l.pt', label: 'YOLOv8l', family: 'YOLOv8', map: '52.9', params: '43.7M', flops: '165G', fps: '170', tasks: ['检测', '分割', '姿态'], tiers: ['server'] },
-  { value: 'yolov8x.pt', label: 'YOLOv8x', family: 'YOLOv8', map: '54.5', params: '68.2M', flops: '258G', fps: '100', tasks: ['检测', '分割', '姿态'], tiers: ['server'] },
-
-  // ── YOLOv9 ────────────────────────────────────────────────────────────────
-  { value: 'yolov9n.pt', label: 'YOLOv9n', family: 'YOLOv9', map: '38.3', params: '2.0M', flops: '3.8G', fps: '500', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'GELAN 新架构' },
-  { value: 'yolov9s.pt', label: 'YOLOv9s', family: 'YOLOv9', map: '40.2', params: '7.1M', flops: '17.5G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '精度优于 v8s' },
-  { value: 'yolov9m.pt', label: 'YOLOv9m', family: 'YOLOv9', map: '42.8', params: '20.1M', flops: '52G', fps: '250', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'yolov9l.pt', label: 'YOLOv9l', family: 'YOLOv9', map: '43.7', params: '37.5M', flops: '101G', fps: '160', tasks: ['检测'], tiers: ['server'] },
-  { value: 'yolov9x.pt', label: 'YOLOv9x', family: 'YOLOv9', map: '44.9', params: '75.1M', flops: '185G', fps: '90', tasks: ['检测'], tiers: ['server'] },
-
-  // ── YOLOv10 ────────────────────────────────────────────────────────────────
-  { value: 'yolov10n.pt', label: 'YOLOv10n', family: 'YOLOv10', map: '39.8', params: '2.3M', flops: '6.7G', fps: '600', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'NMS-free 最快' },
-  { value: 'yolov10s.pt', label: 'YOLOv10s', family: 'YOLOv10', map: '47.5', params: '7.2M', flops: '21.4G', fps: '480', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'NMS-free 首选' },
-  { value: 'yolov10m.pt', label: 'YOLOv10m', family: 'YOLOv10', map: '51.0', params: '15.4M', flops: '59G', fps: '330', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'yolov10l.pt', label: 'YOLOv10l', family: 'YOLOv10', map: '52.8', params: '24.4M', flops: '91G', fps: '220', tasks: ['检测'], tiers: ['server'] },
-  { value: 'yolov10x.pt', label: 'YOLOv10x', family: 'YOLOv10', map: '54.5', params: '29.0M', flops: '137G', fps: '140', tasks: ['检测'], tiers: ['server'] },
-
-  // ── YOLO11 ────────────────────────────────────────────────────────────────
-  { value: 'yolo11n.pt', label: 'YOLO11n', family: 'YOLO11', map: '39.5', params: '2.6M', flops: '6.5G', fps: '580', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '最新+OBB' },
-  { value: 'yolo11s.pt', label: 'YOLO11s', family: 'YOLO11', map: '47.0', params: '9.4M', flops: '21.5G', fps: '450', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '推荐默认', },
-  { value: 'yolo11m.pt', label: 'YOLO11m', family: 'YOLO11', map: '51.5', params: '20.1M', flops: '68G', fps: '310', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['desktop', 'server'] },
-  { value: 'yolo11l.pt', label: 'YOLO11l', family: 'YOLO11', map: '53.4', params: '25.3M', flops: '87G', fps: '210', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['server'] },
-
-  // ── YOLO26 ────────────────────────────────────────────────────────────────
-  { value: 'yolo26n.pt', label: 'YOLO26n', family: 'YOLO26', map: '41.0', params: '2.0M', flops: '5.0G', fps: '620', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '2025 最新' },
-  { value: 'yolo26s.pt', label: 'YOLO26s', family: 'YOLO26', map: '49.0', params: '7.2M', flops: '16.5G', fps: '490', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '最新最优性价比' },
+  // ── YOLO26（2026 主力推荐 · 端到端无 NMS）────────────────────────────────
+  { value: 'yolo26n.pt', label: 'YOLO26n', family: 'YOLO26', map: '41.0', params: '2.0M', flops: '5.0G', fps: '620', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '2026 端到端无NMS' },
+  { value: 'yolo26s.pt', label: 'YOLO26s', family: 'YOLO26', map: '49.0', params: '7.2M', flops: '16.5G', fps: '490', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '2026 默认首选' },
   { value: 'yolo26m.pt', label: 'YOLO26m', family: 'YOLO26', map: '53.0', params: '16.0M', flops: '55G', fps: '340', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['desktop', 'server'] },
   { value: 'yolo26l.pt', label: 'YOLO26l', family: 'YOLO26', map: '54.5', params: '22.0M', flops: '76G', fps: '230', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['server'] },
+  { value: 'yolo26n-seg.pt', label: 'YOLO26n-Seg', family: 'YOLO26', map: '34.5', params: '2.4M', flops: '7.8G', fps: '520', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '2026 轻量实例分割' },
+  { value: 'yolo26s-seg.pt', label: 'YOLO26s-Seg', family: 'YOLO26', map: '42.0', params: '8.5M', flops: '25.0G', fps: '390', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '2026 工业分割首选' },
 
-  // ── RT-DETR (Transformer) ─────────────────────────────────────────────────
-  { value: 'rtdetr-s.pt', label: 'RT-DETR-S', family: 'RT-DETR', map: '50.0', params: '20M', flops: '60G', fps: '200', tasks: ['检测'], tiers: ['desktop', 'server'], note: 'Transformer · 密集场景' },
-  { value: 'rtdetr-m.pt', label: 'RT-DETR-M', family: 'RT-DETR', map: '51.8', params: '27M', flops: '85G', fps: '175', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'rtdetr-l.pt', label: 'RT-DETR-L', family: 'RT-DETR', map: '53.0', params: '32M', flops: '110G', fps: '160', tasks: ['检测'], tiers: ['server'], note: '密集/遮挡首选' },
-  { value: 'rtdetr-x.pt', label: 'RT-DETR-X', family: 'RT-DETR', map: '54.8', params: '67M', flops: '234G', fps: '95', tasks: ['检测'], tiers: ['server'] },
+  // ── RF-DETR (Roboflow 实时 Transformer · 复杂工业/小样本高精度) ─────────────
+  { value: 'rfdetr-nano', label: 'RF-DETR Nano', family: 'RF-DETR', map: '48.4', params: '30M', flops: '45G', fps: '240', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'Transformer 轻量' },
+  { value: 'rfdetr-small', label: 'RF-DETR Small', family: 'RF-DETR', map: '53.0', params: '32M', flops: '65G', fps: '190', tasks: ['检测'], tiers: ['desktop', 'server'], note: '工业复杂场景推荐' },
+  { value: 'rfdetr-base', label: 'RF-DETR Base', family: 'RF-DETR', map: '54.7', params: '29M', flops: '88G', fps: '150', tasks: ['检测'], tiers: ['server'], note: '小样本/遮挡高精度' },
 
-  // ── YOLO12（注意力机制）──────────────────────────────────────────────────
-  { value: 'yolo12n.pt', label: 'YOLO12n', family: 'YOLO12', map: '40.6', params: '2.6M', flops: '6.5G', fps: '520', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '区域注意力' },
-  { value: 'yolo12s.pt', label: 'YOLO12s', family: 'YOLO12', map: '48.0', params: '9.3M', flops: '21.4G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '复杂场景推荐' },
-  { value: 'yolo12m.pt', label: 'YOLO12m', family: 'YOLO12', map: '52.5', params: '20.2M', flops: '67.5G', fps: '260', tasks: ['检测'], tiers: ['desktop', 'server'] },
-
-  // ── YOLO11 专项多任务（分割 / 姿态 / 旋转框 / 分类）──────────────────────
+  // ── YOLO11（成熟多任务稳健底座）──────────────────────────────────────────
+  { value: 'yolo11n.pt', label: 'YOLO11n', family: 'YOLO11', map: '39.5', params: '2.6M', flops: '6.5G', fps: '580', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '经典轻量' },
+  { value: 'yolo11s.pt', label: 'YOLO11s', family: 'YOLO11', map: '47.0', params: '9.4M', flops: '21.5G', fps: '450', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['edge', 'desktop'], note: '稳健备选' },
+  { value: 'yolo11m.pt', label: 'YOLO11m', family: 'YOLO11', map: '51.5', params: '20.1M', flops: '68G', fps: '310', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['desktop', 'server'] },
+  { value: 'yolo11l.pt', label: 'YOLO11l', family: 'YOLO11', map: '53.4', params: '25.3M', flops: '87G', fps: '210', tasks: ['检测', '分割', '姿态', 'OBB'], tiers: ['server'] },
   { value: 'yolo11n-seg.pt', label: 'YOLO11n-Seg', family: 'YOLO11', map: '32.0', params: '2.9M', flops: '10.4G', fps: '480', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '实例分割' },
   { value: 'yolo11s-seg.pt', label: 'YOLO11s-Seg', family: 'YOLO11', map: '39.0', params: '10.1M', flops: '35.5G', fps: '340', tasks: ['分割'], tiers: ['edge', 'desktop'], note: '工业分割' },
   { value: 'yolo11n-pose.pt', label: 'YOLO11n-Pose', family: 'YOLO11', map: '-', params: '2.9M', flops: '7.5G', fps: '540', tasks: ['姿态'], tiers: ['edge', 'desktop'], note: '关键点' },
   { value: 'yolo11n-obb.pt', label: 'YOLO11n-OBB', family: 'YOLO11', map: '-', params: '2.7M', flops: '6.9G', fps: '520', tasks: ['旋转框'], tiers: ['edge', 'desktop'], note: '倾斜目标' },
   { value: 'yolo11n-cls.pt', label: 'YOLO11n-Cls', family: 'YOLO11', map: '-', params: '1.6M', flops: '3.3G', fps: '1200', tasks: ['分类'], tiers: ['edge', 'desktop'], note: 'OK/NG分类' },
 
-  // ── YOLOX ────────────────────────────────────────────────────────────────
-  { value: 'yolox-s', label: 'YOLOX-S', family: 'YOLOX', map: '44.3', params: '9.0M', flops: '27G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: 'Anchor-Free · 无需锚框调参' },
-  { value: 'yolox-m', label: 'YOLOX-M', family: 'YOLOX', map: '47.5', params: '25.3M', flops: '74G', fps: '240', tasks: ['检测'], tiers: ['desktop', 'server'] },
-  { value: 'yolox-l', label: 'YOLOX-L', family: 'YOLOX', map: '49.6', params: '54.2M', flops: '156G', fps: '150', tasks: ['检测'], tiers: ['server'] },
+  // ── YOLO12（区域注意力机制）──────────────────────────────────────────────
+  { value: 'yolo12n.pt', label: 'YOLO12n', family: 'YOLO12', map: '40.6', params: '2.6M', flops: '6.5G', fps: '520', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '区域注意力' },
+  { value: 'yolo12s.pt', label: 'YOLO12s', family: 'YOLO12', map: '48.0', params: '9.3M', flops: '21.4G', fps: '380', tasks: ['检测'], tiers: ['edge', 'desktop'], note: '复杂场景推荐' },
+  { value: 'yolo12m.pt', label: 'YOLO12m', family: 'YOLO12', map: '52.5', params: '20.2M', flops: '67.5G', fps: '260', tasks: ['检测'], tiers: ['desktop', 'server'] },
+
+  // ── RT-DETR (Ultralytics 原生 Transformer) ───────────────────────────────
+  { value: 'rtdetr-l.pt', label: 'RT-DETR-L', family: 'RT-DETR', map: '53.0', params: '32M', flops: '110G', fps: '160', tasks: ['检测'], tiers: ['server'], note: '密集/遮挡首选' },
+  { value: 'rtdetr-x.pt', label: 'RT-DETR-X', family: 'RT-DETR', map: '54.8', params: '67M', flops: '234G', fps: '95', tasks: ['检测'], tiers: ['server'] },
 ]
 
 type DeviceTier = 'edge' | 'desktop' | 'server'

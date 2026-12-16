@@ -202,6 +202,13 @@ def _download_hf_snapshot(repo_id: str) -> str:
 
 
 def get_model_cache_status() -> dict:
+    from pipeline.yoloe_detector import DEFAULT_YOLOE_WEIGHT, resolve_yoloe_weight
+
+    yoloe_store_path = get_ultralytics_dir() / DEFAULT_YOLOE_WEIGHT
+    selected_yoloe = resolve_yoloe_weight()
+    yoloe_file = Path(selected_yoloe)
+    yoloe_installed = yoloe_file.is_file() and yoloe_file.stat().st_size > 0
+
     yolo_store_path = get_ultralytics_dir() / YOLO_WORLD_WEIGHT_NAME
     yolo_worker_path = WORKER_ROOT / YOLO_WORLD_WEIGHT_NAME
     yolo_cwd_path = Path.cwd() / YOLO_WORLD_WEIGHT_NAME
@@ -218,17 +225,52 @@ def get_model_cache_status() -> dict:
     moondream_dir, moondream_details = resolve_hf_repo_dir(
         MOONDREAM_MODEL_ID, required_files=("config.json", "configuration_moondream.py")
     )
+    gdino_model_id = "IDEA-Research/grounding-dino-tiny"
+    gdino_dir, gdino_details = resolve_hf_repo_dir(gdino_model_id)
+    gdino_summary = _path_summary(gdino_dir)
+
     locate_anything_model_id = "nvidia/LocateAnything-3B"
     locate_anything_dir, locate_details = resolve_hf_repo_dir(locate_anything_model_id)
+    locate_summary = _path_summary(locate_anything_dir)
 
     eagle_vqa_model_id = "nvidia/Eagle2.5-8B"
     eagle_vqa_dir, eagle_details = resolve_hf_repo_dir(eagle_vqa_model_id)
-
-    locate_summary = _path_summary(locate_anything_dir)
     eagle_summary = _path_summary(eagle_vqa_dir)
 
     return {
         "models_dir": str(get_models_dir()),
+        "yoloe": {
+            "model": DEFAULT_YOLOE_WEIGHT,
+            "selected_path": selected_yoloe,
+            "target_path": str(yoloe_store_path),
+            "store_path": _path_summary(yoloe_store_path),
+            "installed": yoloe_installed,
+            "size_bytes": yoloe_file.stat().st_size if yoloe_installed else 0,
+        },
+        "locate_anything": {
+            "model": locate_anything_model_id,
+            "target_path": str(get_local_hf_hub_dir() / f"models--{locate_anything_model_id.replace('/', '--')}"),
+            "cache": locate_summary,
+            "installed": locate_details["installed"],
+            "incomplete_files": locate_details["incomplete_files"],
+            "size_bytes": locate_summary["size_bytes"],
+        },
+        "eagle_vqa": {
+            "model": eagle_vqa_model_id,
+            "target_path": str(get_local_hf_hub_dir() / f"models--{eagle_vqa_model_id.replace('/', '--')}"),
+            "cache": eagle_summary,
+            "installed": eagle_details["installed"],
+            "incomplete_files": eagle_details["incomplete_files"],
+            "size_bytes": eagle_summary["size_bytes"],
+        },
+        "grounding_dino": {
+            "model": gdino_model_id,
+            "target_path": str(get_local_hf_hub_dir() / f"models--{gdino_model_id.replace('/', '--')}"),
+            "cache": gdino_summary,
+            "installed": gdino_details["installed"],
+            "incomplete_files": gdino_details["incomplete_files"],
+            "size_bytes": gdino_summary["size_bytes"],
+        },
         "yolo_world": {
             "model": YOLO_WORLD_WEIGHT_NAME,
             "selected_path": selected_yolo,
@@ -256,23 +298,37 @@ def get_model_cache_status() -> dict:
             "complete_snapshots": moondream_details["complete_snapshots"],
             "snapshot_count": moondream_details["snapshot_count"],
         },
-        "locate_anything": {
-            "model": locate_anything_model_id,
-            "target_path": str(get_local_hf_hub_dir() / f"models--{locate_anything_model_id.replace('/', '--')}"),
-            "cache": locate_summary,
-            "installed": locate_details["installed"],
-            "incomplete_files": locate_details["incomplete_files"],
-            "size_bytes": locate_summary["size_bytes"],
-        },
-        "eagle_vqa": {
-            "model": eagle_vqa_model_id,
-            "target_path": str(get_local_hf_hub_dir() / f"models--{eagle_vqa_model_id.replace('/', '--')}"),
-            "cache": eagle_summary,
-            "installed": eagle_details["installed"],
-            "incomplete_files": eagle_details["incomplete_files"],
-            "size_bytes": eagle_summary["size_bytes"],
-        },
     }
+
+
+def prepare_yoloe_cache(progress_callback: Optional[Callable] = None) -> dict:
+    """下载/预热默认主力引擎 YOLOE-26 权重与 mobileclip_blt.ts 文本编码器，并同步到 models/ultralytics/。"""
+    from pipeline.yoloe_detector import (
+        DEFAULT_YOLOE_WEIGHT,
+        _ensure_mobileclip_synced,
+        _sync_mobileclip_to_store,
+        resolve_yoloe_weight,
+    )
+    from ultralytics import YOLOE
+
+    if progress_callback:
+        progress_callback("yoloe", "running", f"正在检查或下载 {DEFAULT_YOLOE_WEIGHT} 与文本编码器...")
+    _ensure_mobileclip_synced()
+    weight = resolve_yoloe_weight()
+    model = YOLOE(weight)
+    sync_ultralytics_weight_to_store(weight)
+    # 触发一次轻量文本编码预热，确保 mobileclip_blt.ts 也落盘到 models/ultralytics/ 供离线复用
+    if hasattr(model, "get_text_pe"):
+        try:
+            model.get_text_pe(["object"])
+            _sync_mobileclip_to_store()
+        except Exception:
+            pass
+    del model
+    gc.collect()
+    if progress_callback:
+        progress_callback("yoloe", "complete", f"YOLOE-26 ({DEFAULT_YOLOE_WEIGHT}) 已就绪")
+    return get_model_cache_status()
 
 
 def prepare_yolo_world_cache(progress_callback: Optional[Callable] = None) -> dict:
@@ -362,8 +418,8 @@ def prepare_labeling_model_cache(
     include_eagle_vqa: bool = False,
     progress_callback: Optional[Callable] = None,
 ) -> dict:
-    """准备所有打标相关模型缓存"""
-    prepare_yolo_world_cache(progress_callback)
+    """准备当前在役打标与质检模型缓存（默认准备 YOLOE-26；24G GPU 可选准备 LocateAnything-3B / Eagle2.5-8B）"""
+    prepare_yoloe_cache(progress_callback)
     if include_moondream:
         prepare_moondream_cache(progress_callback)
     if include_locate_anything:

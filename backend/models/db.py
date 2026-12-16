@@ -138,7 +138,7 @@ class NegotiationConversation(Base):
     __tablename__ = "negotiation_conversations"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid_lib.uuid4()))
-    task_id = Column(String, ForeignKey("tasks.id"), nullable=False, index=True)
+    task_id = Column(String, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
     messages = Column(JSON, default=list)
     current_config = Column(JSON)
     algorithm_hints = Column(JSON)

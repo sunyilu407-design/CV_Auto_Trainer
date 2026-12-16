@@ -1,0 +1,32 @@
+# 大体积模型权重目录：运行时通过 volume 挂载，不进入构建上下文/镜像
+# 注意 backend/models 是数据库代码包，必须保留，不可排除
+models/
+backend/model_archive/
+Eagle-main/
+
+# Python
+**/__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+
+# 数据库与运行时文件
+*.db
+*.db-shm
+*.db-wal
+backend/uploads/
+
+# 其他
+.github/
+.omc/
+.omc*/
+tests/
+docs/
+cloud_scripts/
+scripts/
+*.pt
+.env

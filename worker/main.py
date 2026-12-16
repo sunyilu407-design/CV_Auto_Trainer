@@ -116,11 +116,11 @@ _MODEL_PREP_STATE = {
     "include_locate_anything": False,
     "include_eagle_vqa": False,
     "steps": {
-        "yolo_world": {"status": "pending", "message": "等待检查 YOLO-World"},
-        "clip": {"status": "pending", "message": "等待检查 CLIP"},
-        "moondream": {"status": "optional", "message": "Moondream VQA 可选"},
-        "locate_anything": {"status": "optional", "message": "可选：Eagle 检测引擎（6GB+ 显存）"},
-        "eagle_vqa": {"status": "optional", "message": "可选：Eagle2.5 VQA（16GB+ 显存）"},
+        "yoloe": {"status": "pending", "message": "等待检查 YOLOE-26"},
+        "locate_anything": {"status": "optional", "message": "可选（24G GPU）：LocateAnything-3B 工业难例定位"},
+        "grounding_dino": {"status": "optional", "message": "可选：本地高精度开放词引擎"},
+        "eagle_vqa": {"status": "optional", "message": "可选（24G GPU）：Eagle2.5-8B 高分辨率质检"},
+        "moondream": {"status": "optional", "message": "可选：离线本地轻量 VQA 质检"},
     },
     "error": None,
     "status": None,
@@ -139,11 +139,11 @@ def _set_model_prep_step(name: str, status: str, message: str):
 
 def _set_model_prep_status(status: dict):
     labels = {
-        "yolo_world": ("YOLO-World 已就绪", "尚未安装 YOLO-World 权重", "pending"),
-        "clip": ("CLIP 已就绪", "尚未安装 CLIP 权重", "pending"),
-        "moondream": ("Moondream2 已就绪", "Moondream2 VQA 可选（未安装）", "optional"),
-        "locate_anything": ("LocateAnything-3B 已就绪", "可选：Eagle 检测引擎（未安装）", "optional"),
-        "eagle_vqa": ("Eagle2.5-8B 已就绪", "可选：Eagle2.5 VQA（未安装）", "optional"),
+        "yoloe": ("YOLOE-26 已就绪", "尚未安装 YOLOE-26 权重", "pending"),
+        "locate_anything": ("LocateAnything-3B 已就绪", "可选（24G GPU）：工业难例语义定位（未安装）", "optional"),
+        "grounding_dino": ("Grounding DINO 已就绪", "可选：本地高精度开放词引擎（未安装）", "optional"),
+        "eagle_vqa": ("Eagle2.5-8B 已就绪", "可选（24G GPU）：高分辨率工业质检（未安装）", "optional"),
+        "moondream": ("Moondream2 已就绪", "可选：离线本地轻量 VQA 质检（未安装）", "optional"),
     }
     with _MODEL_PREP_LOCK:
         _MODEL_PREP_STATE["status"] = status
@@ -227,32 +227,22 @@ async def startup_model_status_check():
         return
 
     status = _refresh_model_status_only()
-    yolo_ok = status.get("yolo_world", {}).get("installed", False)
-    clip_ok = status.get("clip", {}).get("installed", False)
+    yoloe_ok = status.get("yoloe", {}).get("installed", False)
     moon_ok = status.get("moondream", {}).get("installed", False)
-    locate_ok = status.get("locate_anything", {}).get("installed", False)
-    eagle_vqa_ok = status.get("eagle_vqa", {}).get("installed", False)
 
-    need_yolo = not yolo_ok
-    need_clip = not clip_ok
+    need_yoloe = not yoloe_ok
     need_moon = _PREPARE_MOONDREAM_ON_STARTUP and not moon_ok
-    # Eagle 引擎默认不自动下载，除非显式启用
-    need_locate = os.getenv("CV_PREPARE_LOCATE_ANYTHING", "0") == "1" and not locate_ok
-    need_eagle = os.getenv("CV_PREPARE_EAGLE_VQA", "0") == "1" and not eagle_vqa_ok
 
-    if not (need_yolo or need_clip or need_moon or need_locate or need_eagle):
-        logger.info("[启动] 所有必需模型（YOLO-World + CLIP）已就绪，跳过预装。")
+    if not (need_yoloe or need_moon):
+        logger.info("[启动] 主力模型 YOLOE-26 已就绪，跳过预装。")
         return
 
     logger.info(
         f"[启动] 检测到未安装的模型，正在后台预装... "
-        f"需要 YOLO-World={need_yolo}, CLIP={need_clip}, "
-        f"Moondream2={need_moon}, LocateAnything={need_locate}, Eagle2.5={need_eagle}"
+        f"需要 YOLOE-26={need_yoloe}, Moondream2={need_moon}"
     )
 
     include_moondream = _PREPARE_MOONDREAM_ON_STARTUP
-    include_locate = need_locate
-    include_eagle = need_eagle
 
     with _MODEL_PREP_LOCK:
         if _MODEL_PREP_STATE["running"]:
@@ -260,25 +250,13 @@ async def startup_model_status_check():
             return
         _MODEL_PREP_STATE["running"] = True
         _MODEL_PREP_STATE["include_moondream"] = include_moondream
-        _MODEL_PREP_STATE["include_locate_anything"] = include_locate
-        _MODEL_PREP_STATE["include_eagle_vqa"] = include_eagle
         _MODEL_PREP_STATE["error"] = None
-        if need_yolo:
-            _MODEL_PREP_STATE["steps"]["yolo_world"] = {"status": "running", "message": "启动中准备 YOLO-World"}
-        if need_clip:
-            _MODEL_PREP_STATE["steps"]["clip"] = {"status": "pending", "message": "等待 YOLO-World 类别编码"}
+        if need_yoloe:
+            _MODEL_PREP_STATE["steps"]["yoloe"] = {"status": "running", "message": "启动中准备 YOLOE-26"}
         if include_moondream and need_moon:
             _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "pending", "message": "等待下载 Moondream2"}
         elif not include_moondream:
-            _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "optional", "message": "已选择跳过 Moondream VQA"}
-        if need_locate:
-            _MODEL_PREP_STATE["steps"]["locate_anything"] = {"status": "pending", "message": "等待下载 LocateAnything-3B"}
-        else:
-            _MODEL_PREP_STATE["steps"]["locate_anything"] = {"status": "optional", "message": "可选：更快的检测速度"}
-        if need_eagle:
-            _MODEL_PREP_STATE["steps"]["eagle_vqa"] = {"status": "pending", "message": "等待下载 Eagle2.5-8B"}
-        else:
-            _MODEL_PREP_STATE["steps"]["eagle_vqa"] = {"status": "optional", "message": "可选：更强的质检能力"}
+            _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "optional", "message": "已选择跳过 Moondream2 离线质检"}
 
     # 在后台线程执行，不阻塞 uvicorn 启动
     asyncio.create_task(
@@ -482,24 +460,28 @@ async def _handle_command(ws: WebSocket, data: dict):
                 merge_raw_boxes,
             )
 
-            # 新增：Eagle 引擎选择 (LocateAnything / YOLO-World)
-            engine_preference = payload.get("engine_preference", "auto")
+            # 引擎选择（支持 yoloe / vlm_api / grounding_dino / yolo_world / locate_anything / auto）
+            engine_preference = str(payload.get("engine_preference", "auto") or "auto").strip().lower()
+            visual_prompts = payload.get("visual_prompts") or []
+            task_id = payload.get("task_id")
+
+            # 若用户提供了视觉参考框且处于 auto 模式，优先走 YOLOE-26 视觉提示（专治工业冷门部件）
+            effective_pref = "yoloe" if (visual_prompts and engine_preference == "auto") else engine_preference
             eagle_engine_decision = select_detection_engine(
                 full_classes,
-                user_preference=engine_preference,
+                user_preference=effective_pref,
             )
 
-            # 优先检查 Eagle 引擎（如果用户指定或自动选择）
-            if eagle_engine_decision["engine"] == "locate_anything" and eagle_engine_decision["available"]:
-                chosen_engine = "locate_anything"
-                engine_reason = eagle_engine_decision.get("reason", "LocateAnything 自动选择")
+            if eagle_engine_decision["engine"] in ("yoloe", "vlm_api", "locate_anything") and eagle_engine_decision.get("available", True):
+                chosen_engine = eagle_engine_decision["engine"]
+                engine_reason = eagle_engine_decision.get("reason", f"{chosen_engine} 自动选择")
                 engine_decision = eagle_engine_decision
             else:
                 # 回退到原有三路由逻辑
                 engine_decision = select_engine(
                     full_classes,
                     task_type=payload.get("task_type", ""),
-                    user_preference=payload.get("engine_preference", "auto"),
+                    user_preference=effective_pref,
                 )
                 chosen_engine = engine_decision["engine"] if not use_existing else "existing_labels"
                 engine_reason = engine_decision.get("reason", "")
@@ -527,6 +509,31 @@ async def _handle_command(ws: WebSocket, data: dict):
                     use_existing_labels=use_existing,
                 )
 
+            def _run_yoloe(classes_subset):
+                from pipeline.yoloe_detector import run_yoloe_detection
+                return run_yoloe_detection(
+                    image_dir=str(resolved_image_dir),
+                    classes=classes_subset,
+                    output_raw_dir=str(resolved_output_raw_dir),
+                    conf_threshold=payload.get("conf_threshold", 0.25),
+                    iou_threshold=payload.get("iou_threshold", 0.45),
+                    batch_size=payload.get("batch_size", 4),
+                    imgsz=payload.get("imgsz", 1280),
+                    visual_prompts=visual_prompts or None,
+                    progress_callback=make_progress,
+                )
+
+            def _run_vlm_api(classes_subset):
+                from pipeline.vlm_api_engine import run_vlm_api_detection
+                return run_vlm_api_detection(
+                    image_dir=str(resolved_image_dir),
+                    classes=classes_subset,
+                    output_raw_dir=str(resolved_output_raw_dir),
+                    task_id=task_id,
+                    conf_threshold=payload.get("conf_threshold", 0.25),
+                    progress_callback=make_progress,
+                )
+
             def _run_locate_anything(classes_subset):
                 from pipeline.stage2_labeler import run_locate_anything_detection
                 return run_locate_anything_detection(
@@ -549,10 +556,16 @@ async def _handle_command(ws: WebSocket, data: dict):
                     progress_callback=make_progress,
                 )
 
-            # 根据选择的引擎执行检测
+            # 根据选择的引擎执行检测（已彻底下线 YOLO-World，统一以 YOLOE-26 作为主力与兜底）
             if use_existing:
                 raw_boxes = await asyncio.to_thread(_run_yolo_world, full_classes)
                 engine_used = "existing_labels"
+            elif chosen_engine == "yoloe":
+                raw_boxes = await asyncio.to_thread(_run_yoloe, full_classes)
+                engine_used = "yoloe_vp" if visual_prompts else "yoloe"
+            elif chosen_engine == "vlm_api":
+                raw_boxes = await asyncio.to_thread(_run_vlm_api, full_classes)
+                engine_used = "vlm_api"
             elif chosen_engine == "locate_anything":
                 raw_boxes = await asyncio.to_thread(_run_locate_anything, full_classes)
                 engine_used = "locate_anything"
@@ -568,68 +581,20 @@ async def _handle_command(ws: WebSocket, data: dict):
                         "current": 0,
                         "total": image_total,
                         "engine": "grounding_dino_unavailable",
-                        "message": "Grounding DINO 不可用（未缓存或未启用 ENABLE_GROUNDING_DINO），回退 YOLO-World",
+                        "message": "Grounding DINO 不可用，已自动回退 YOLOE-26",
                     })
-                    raw_boxes = await asyncio.to_thread(_run_yolo_world, full_classes)
-                    engine_used = "yolo_world"
-            else:  # hybrid
-                from pipeline.grounding_dino_detector import is_grounding_dino_available
+                    raw_boxes = await asyncio.to_thread(_run_yoloe, full_classes)
+                    engine_used = "yoloe_vp" if visual_prompts else "yoloe"
+            else:
+                raw_boxes = await asyncio.to_thread(_run_yoloe, full_classes)
+                engine_used = "yoloe_vp" if visual_prompts else "yoloe"
 
-                strong_pairs = [(i, full_classes[i]) for i in engine_decision["strong_indices"]]
-                weak_pairs = [(i, full_classes[i]) for i in engine_decision["weak_indices"]]
-
-                raw_boxes = {}
-                engine_used_parts = []
-
-                if strong_pairs:
-                    strong_idx_map = [i for i, _ in strong_pairs]
-                    strong_classes = [c for _, c in strong_pairs]
-                    sub_raw = await asyncio.to_thread(_run_yolo_world, strong_classes)
-                    raw_boxes = merge_raw_boxes(raw_boxes, remap_raw_boxes(sub_raw, strong_idx_map))
-                    engine_used_parts.append("yolo_world")
-
-                if weak_pairs and is_grounding_dino_available():
-                    weak_idx_map = [i for i, _ in weak_pairs]
-                    weak_classes = [c for _, c in weak_pairs]
-                    try:
-                        sub_raw = await asyncio.to_thread(_run_gdino, weak_classes)
-                        raw_boxes = merge_raw_boxes(raw_boxes, remap_raw_boxes(sub_raw, weak_idx_map))
-                        engine_used_parts.append("grounding_dino")
-                    except Exception as gd_exc:
-                        await _safe_ws_send(ws, {
-                            "type": "progress",
-                            "stage": "detection",
-                            "current": image_total,
-                            "total": image_total,
-                            "engine": "grounding_dino_failed",
-                            "message": f"Hybrid 模式下 Grounding DINO 调用失败：{gd_exc}",
-                        })
-                elif weak_pairs:
-                    await _safe_ws_send(ws, {
-                        "type": "progress",
-                        "stage": "detection",
-                        "current": 0,
-                        "total": image_total,
-                        "engine": "grounding_dino_unavailable",
-                        "message": (
-                            f"Hybrid 模式发现 {len(weak_pairs)} 个 CLIP 弱词需要 Grounding DINO，"
-                            "但未启用；这些类别可能召回为 0"
-                        ),
-                    })
-                    # 仍然把弱词跑一遍 YOLO-World，作为兜底
-                    weak_idx_map = [i for i, _ in weak_pairs]
-                    weak_classes = [c for _, c in weak_pairs]
-                    sub_raw = await asyncio.to_thread(_run_yolo_world, weak_classes)
-                    raw_boxes = merge_raw_boxes(raw_boxes, remap_raw_boxes(sub_raw, weak_idx_map))
-
-                engine_used = "hybrid(" + "+".join(engine_used_parts or ["yolo_world"]) + ")"
-
-            # 安全网：任何情况下召回为 0 且 GDINO 可用 → 再尝试一次 GDINO（文档 P1-B 行为保留）
+            # 安全网：任何情况下召回为 0 且 GDINO 可用 → 再尝试一次 GDINO
             fallback_engine = payload.get("fallback_engine", True)
             if (
                 fallback_engine
                 and not use_existing
-                and engine_used == "yolo_world"
+                and engine_used in ("yoloe", "yoloe_vp")
                 and sum(len(b) for b in raw_boxes.values()) == 0
             ):
                 from pipeline.grounding_dino_detector import is_grounding_dino_available
@@ -640,7 +605,7 @@ async def _handle_command(ws: WebSocket, data: dict):
                         "current": 0,
                         "total": image_total,
                         "engine": "grounding_dino",
-                        "message": "YOLO-World 召回 0，自动切换 Grounding DINO 备胎",
+                        "message": "YOLOE-26 召回 0，自动尝试 Grounding DINO 补检",
                     })
                     try:
                         raw_boxes = await asyncio.to_thread(_run_gdino, full_classes)
@@ -679,7 +644,7 @@ async def _handle_command(ws: WebSocket, data: dict):
                 from pipeline.engine_router import select_vqa_engine
                 vqa_engine_decision = select_vqa_engine(user_preference=vqa_engine_pref)
                 
-                if vqa_engine_decision["engine"] == "eagle_vqa" and vqa_engine_decision["available"]:
+                if vqa_engine_decision["engine"] == "eagle_vqa" and vqa_engine_decision.get("available"):
                     from pipeline.stage2_labeler import run_eagle_vqa_quality_check
                     await _safe_ws_send(ws, {
                         "type": "progress",
@@ -687,7 +652,7 @@ async def _handle_command(ws: WebSocket, data: dict):
                         "current": 0,
                         "total": 1,
                         "engine": "eagle_vqa",
-                        "message": f"VQA 引擎：Eagle2.5（{vqa_engine_decision['reason']}）",
+                        "message": f"VQA 引擎：Eagle2.5-8B（{vqa_engine_decision['reason']}）",
                     })
                     passed, qc_stats = await asyncio.to_thread(
                         run_eagle_vqa_quality_check,
@@ -695,6 +660,41 @@ async def _handle_command(ws: WebSocket, data: dict):
                         min_confidence=payload.get("qa_threshold", 0.5),
                         progress_callback=make_progress,
                     )
+                elif vqa_engine_decision["engine"] == "vlm_api":
+                    from pipeline.vlm_api_engine import run_vlm_api_quality_check
+                    await _safe_ws_send(ws, {
+                        "type": "progress",
+                        "stage": "quality_check",
+                        "current": 0,
+                        "total": 1,
+                        "engine": "vlm_api",
+                        "message": f"VQA 引擎：统一 VLM（{vqa_engine_decision['reason']}）",
+                    })
+                    try:
+                        passed, qc_stats = await asyncio.to_thread(
+                            run_vlm_api_quality_check,
+                            raw_boxes_path=f"{resolved_output_raw_dir}/raw_boxes.json",
+                            task_id=task_id,
+                            min_confidence=payload.get("qa_threshold", 0.5),
+                            progress_callback=make_progress,
+                            dim_thresholds=payload.get("qa_dim_thresholds"),
+                        )
+                    except Exception as vlm_qc_exc:
+                        await _safe_ws_send(ws, {
+                            "type": "progress",
+                            "stage": "quality_check",
+                            "current": 0,
+                            "total": 1,
+                            "engine": "moondream",
+                            "message": f"统一 VLM 质检不可用（{vlm_qc_exc}），自动回退本地 Moondream2",
+                        })
+                        passed, qc_stats = await asyncio.to_thread(
+                            run_quality_check,
+                            raw_boxes_path=f"{resolved_output_raw_dir}/raw_boxes.json",
+                            min_confidence=payload.get("qa_threshold", 0.5),
+                            progress_callback=make_progress,
+                            dim_thresholds=payload.get("qa_dim_thresholds"),
+                        )
                 else:
                     await _safe_ws_send(ws, {
                         "type": "progress",
@@ -1057,20 +1057,15 @@ async def prepare_models(payload: dict):
         _MODEL_PREP_STATE["include_locate_anything"] = include_locate_anything
         _MODEL_PREP_STATE["include_eagle_vqa"] = include_eagle_vqa
         _MODEL_PREP_STATE["error"] = None
-        _MODEL_PREP_STATE["steps"]["yolo_world"] = {"status": "running", "message": "准备 YOLO-World"}
-        _MODEL_PREP_STATE["steps"]["clip"] = {"status": "pending", "message": "等待 YOLO-World 类别编码"}
+        _MODEL_PREP_STATE["steps"]["yoloe"] = {"status": "running", "message": "准备 YOLOE-26 权重"}
+        if include_locate_anything:
+            _MODEL_PREP_STATE["steps"]["locate_anything"] = {"status": "pending", "message": "等待下载 LocateAnything-3B"}
+        if include_eagle_vqa:
+            _MODEL_PREP_STATE["steps"]["eagle_vqa"] = {"status": "pending", "message": "等待下载 Eagle2.5-8B"}
         if include_moondream:
             _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "pending", "message": "等待下载 Moondream2"}
         else:
-            _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "optional", "message": "已选择跳过 Moondream VQA"}
-        if include_locate_anything:
-            _MODEL_PREP_STATE["steps"]["locate_anything"] = {"status": "pending", "message": "等待下载 LocateAnything-3B"}
-        else:
-            _MODEL_PREP_STATE["steps"]["locate_anything"] = {"status": "optional", "message": "可选：更快的检测速度"}
-        if include_eagle_vqa:
-            _MODEL_PREP_STATE["steps"]["eagle_vqa"] = {"status": "pending", "message": "等待下载 Eagle2.5-8B"}
-        else:
-            _MODEL_PREP_STATE["steps"]["eagle_vqa"] = {"status": "optional", "message": "可选：更强的质检能力"}
+            _MODEL_PREP_STATE["steps"]["moondream"] = {"status": "optional", "message": "已选择跳过 Moondream2 离线质检"}
 
     asyncio.create_task(asyncio.to_thread(
         _run_model_prepare, include_moondream, include_locate_anything, include_eagle_vqa
@@ -1082,17 +1077,38 @@ async def prepare_models(payload: dict):
 
 @app.post("/detection-preview")
 async def detection_preview(payload: dict):
+    import logging
+    from fastapi import HTTPException
+
+    try:
+        return await _detection_preview_impl(payload)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logging.getLogger("worker.preview").exception("detection_preview failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
+
+
+async def _detection_preview_impl(payload: dict):
     from pipeline.stage2_labeler import run_detection
     from utils.image_files import list_image_files
+    from utils.box_filter import filter_boxes, nms
     import cv2
+    import numpy as np
 
     image_dir = _resolve_path(payload["image_dir"])
     classes = payload.get("classes", [])
-    max_images = max(1, min(int(payload.get("max_images", 2)), 4))
-    accepted_conf_threshold = float(payload.get("conf_threshold", 0.12))
-    diagnostic_conf_threshold = float(payload.get("diagnostic_conf_threshold", 0.03))
+    max_images = max(1, min(int(payload.get("max_images", 3)), 4))
+    accepted_conf_threshold = float(payload.get("conf_threshold", 0.20))
+    show_rejected = bool(payload.get("show_rejected", False))
+    diagnostic_conf_threshold = (
+        float(payload.get("diagnostic_conf_threshold", min(0.05, accepted_conf_threshold)))
+        if show_rejected
+        else accepted_conf_threshold
+    )
     iou_threshold = float(payload.get("iou_threshold", 0.45))
     imgsz = int(payload.get("imgsz", 1280))
+    engine_pref = str(payload.get("engine_preference", "auto") or "auto").strip().lower()
     prompts_used = []
     for class_item in classes:
         for prompt in [*(class_item.get("prompt_aliases") or []), class_item.get("prompt", "")]:
@@ -1101,10 +1117,19 @@ async def detection_preview(payload: dict):
                 prompts_used.append(value)
 
     image_paths = list_image_files(image_dir)[:max_images]
+    # 兼容视频拆帧目录：若 images 为空，自动尝试同级 video_frames
+    if not image_paths and image_dir.name == "images":
+        vf_dir = image_dir.parent / "video_frames"
+        if vf_dir.is_dir():
+            image_paths = list_image_files(vf_dir)[:max_images]
+            if image_paths:
+                image_dir = vf_dir
     if not image_paths:
         return {
             "total_images": 0,
             "raw_box_count": 0,
+            "accepted_box_count": 0,
+            "engine_used": "none",
             "results": [],
             "message": f"预览目录中没有可处理图片: {image_dir}",
         }
@@ -1121,36 +1146,154 @@ async def detection_preview(payload: dict):
                 import shutil
                 shutil.copy(src, dst)
 
-        raw_boxes = await asyncio.to_thread(
-            run_detection,
-            image_dir=str(preview_dir),
-            classes=classes,
-            output_raw_dir=str(raw_dir),
-            conf_threshold=diagnostic_conf_threshold,
-            iou_threshold=iou_threshold,
-            batch_size=1,
-            imgsz=imgsz,
-            progress_callback=None,
-            use_existing_labels=False,
-        )
+        # 按用户选择的打标引擎路由（已彻底移除 YOLO-World；旧值 yolo_world 自动映射到 yoloe）
+        visual_prompts = payload.get("visual_prompts") or []
+        task_id = payload.get("task_id")
+        chosen_engine = "yoloe" if engine_pref == "yolo_world" else engine_pref
+        if visual_prompts and chosen_engine == "auto":
+            chosen_engine = "yoloe"
+        elif chosen_engine == "auto":
+            try:
+                from pipeline.engine_router import select_detection_engine
+                chosen_engine = select_detection_engine(classes, user_preference="auto").get("engine", "yoloe")
+            except Exception:
+                chosen_engine = "yoloe"
+
+        engine_used = "yoloe"
+        engine_fallback_note = None
+        raw_boxes = None
+        if chosen_engine == "vlm_api":
+            try:
+                from pipeline.vlm_api_engine import run_vlm_api_detection
+                raw_boxes = await asyncio.to_thread(
+                    run_vlm_api_detection,
+                    image_dir=str(preview_dir),
+                    classes=classes,
+                    output_raw_dir=str(raw_dir),
+                    task_id=task_id,
+                    conf_threshold=diagnostic_conf_threshold,
+                    progress_callback=None,
+                )
+                engine_used = "vlm_api"
+            except Exception as exc:
+                engine_fallback_note = f"统一 VLM 试打标失败（{exc}），已回退 YOLOE-26"
+                raw_boxes = None
+        elif chosen_engine == "grounding_dino":
+            try:
+                from pipeline.grounding_dino_detector import (
+                    is_grounding_dino_available,
+                    run_grounding_dino_detection,
+                )
+                if is_grounding_dino_available():
+                    raw_boxes = await asyncio.to_thread(
+                        run_grounding_dino_detection,
+                        image_dir=str(preview_dir),
+                        classes=classes,
+                        output_raw_dir=str(raw_dir),
+                        box_threshold=diagnostic_conf_threshold,
+                        text_threshold=max(0.20, diagnostic_conf_threshold),
+                        progress_callback=None,
+                    )
+                    engine_used = "grounding_dino"
+                else:
+                    engine_fallback_note = "Grounding DINO 权重或依赖未就绪，已自动回退 YOLOE-26"
+                    raw_boxes = None
+            except Exception as exc:
+                engine_fallback_note = f"Grounding DINO 运行失败（{exc}），已回退 YOLOE-26"
+                raw_boxes = None
+        elif chosen_engine == "locate_anything":
+            try:
+                from pipeline.stage2_labeler import run_locate_anything_detection
+                raw_boxes = await asyncio.to_thread(
+                    run_locate_anything_detection,
+                    image_dir=str(preview_dir),
+                    classes=classes,
+                    output_raw_dir=str(raw_dir),
+                    conf_threshold=diagnostic_conf_threshold,
+                    batch_size=1,
+                    progress_callback=None,
+                )
+                engine_used = "locate_anything"
+            except Exception as exc:
+                engine_fallback_note = f"LocateAnything-3B 未就绪（{exc}），已回退 YOLOE-26"
+                raw_boxes = None
+
+        if raw_boxes is None:
+            from pipeline.yoloe_detector import run_yoloe_detection
+            try:
+                raw_boxes = await asyncio.to_thread(
+                    run_yoloe_detection,
+                    image_dir=str(preview_dir),
+                    classes=classes,
+                    output_raw_dir=str(raw_dir),
+                    conf_threshold=diagnostic_conf_threshold,
+                    iou_threshold=iou_threshold,
+                    batch_size=1,
+                    imgsz=imgsz,
+                    visual_prompts=visual_prompts or None,
+                    progress_callback=None,
+                )
+                engine_used = "yoloe_vp" if visual_prompts else "yoloe"
+            except Exception as ye_exc:
+                prefix = f"{engine_fallback_note}；" if engine_fallback_note else ""
+                raise RuntimeError(
+                    f"{prefix}YOLOE-26 运行失败（{ye_exc}）。请确认 models/ultralytics/ 已放入 yoloe-26s-seg.pt 与 mobileclip_blt.ts，或改用「统一 VLM 中文定位」。"
+                ) from ye_exc
 
         results = []
+        per_class_counts: dict[str, int] = {
+            str(c.get("class_name", "")): 0 for c in classes if isinstance(c, dict) and c.get("class_name")
+        }
+        total_accepted = 0
+        total_candidates = 0
+
         for img_path, boxes in raw_boxes.items():
-            img = cv2.imread(img_path)
+            # 使用字节流 imdecode 读取，避免中文文件名（如「未标记3.png」）在部分环境 cv2.imread 返回 None
+            try:
+                raw_bytes = Path(img_path).read_bytes()
+                img = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+            except Exception:
+                img = None
             if img is None:
                 continue
             h, w = img.shape[:2]
-            for box in boxes:
-                accepted = float(box.get("conf", 0)) >= accepted_conf_threshold
+
+            # 先按最小面积过滤，再做同类 NMS 去重，避免重叠烂框堆叠
+            filtered = filter_boxes(
+                boxes,
+                min_confidence=0.0,
+                min_area=0.0005,
+            )
+            deduped = nms(filtered, iou_threshold=iou_threshold, class_aware=True)
+            total_candidates += len(deduped)
+
+            # 仅绘制并统计达到置信度阈值的有效检测框（不再把 3%/5%/6% 废框画满屏！）
+            accepted_boxes = [
+                b for b in deduped if float(b.get("conf", 0)) >= accepted_conf_threshold
+            ]
+            low_conf_count = len(deduped) - len(accepted_boxes)
+            draw_boxes = deduped if show_rejected else accepted_boxes
+
+            for box in draw_boxes:
+                conf_val = float(box.get("conf", 0))
+                accepted = conf_val >= accepted_conf_threshold
                 cx, cy, bw, bh = box["bbox_xywhn"]
                 x1 = max(0, int((cx - bw / 2) * w))
                 y1 = max(0, int((cy - bh / 2) * h))
                 x2 = min(w - 1, int((cx + bw / 2) * w))
                 y2 = min(h - 1, int((cy + bh / 2) * h))
-                color = (45, 114, 239) if accepted else (0, 154, 255)
+                color = (91, 245, 217) if accepted else (0, 154, 255)  # BGR: 荧光绿/橙色
                 cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
-                label = f"{box.get('class_name', 'target')} {float(box.get('conf', 0)):.2f}"
-                cv2.putText(img, label, (x1, max(14, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+                label = f"{box.get('class_name', 'target')} {conf_val:.2f}"
+                (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+                ly = max(th + 6, y1)
+                cv2.rectangle(img, (x1, ly - th - 6), (x1 + tw + 8, ly), (23, 27, 32), -1)
+                cv2.putText(img, label, (x1 + 4, ly - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+
+            for box in accepted_boxes:
+                cname = str(box.get("class_name", ""))
+                per_class_counts[cname] = per_class_counts.get(cname, 0) + 1
+            total_accepted += len(accepted_boxes)
 
             ok, encoded = cv2.imencode(".jpg", img)
             if not ok:
@@ -1166,44 +1309,43 @@ async def detection_preview(payload: dict):
                         "accepted": float(box.get("conf", 0)) >= accepted_conf_threshold,
                         "bbox_xywhn": box.get("bbox_xywhn", []),
                     }
-                    for box in boxes
+                    for box in draw_boxes
                 ],
+                "detection_count": len(accepted_boxes),
+                "low_conf_filtered_count": low_conf_count,
             })
 
-        candidate_box_count = sum(len(boxes) for boxes in raw_boxes.values())
-        accepted_box_count = sum(
-            1
-            for boxes in raw_boxes.values()
-            for box in boxes
-            if float(box.get("conf", 0)) >= accepted_conf_threshold
-        )
-        if accepted_box_count > 0:
-            message = "预览完成，但请确认框的位置和目标语义是否符合需求"
+        missing_classes = [k for k, v in per_class_counts.items() if v == 0]
+        if total_accepted > 0 and not missing_classes:
+            message = f"{engine_used} 预览完成，所有目标类别均有检出"
             suggestions = [
-                "如果框到了车轮、车身、水印或其他物体上，说明开集检测词与真实目标仍不匹配，不能直接进入训练。",
-                "三角木/轮挡通常是小目标，建议至少人工确认或修正 5-10 张种子框后再训练专用模型。",
+                "请目视检查框位置是否贴合目标边缘；若个别误检较多，可适当调高置信度阈值。",
             ]
-        elif candidate_box_count > 0:
-            message = "YOLO-World 看到了低分候选，但还没达到正式打标阈值"
+        elif total_accepted > 0 and missing_classes:
+            message = f"{engine_used} 部分目标未检出：{', '.join(missing_classes)}"
             suggestions = [
-                "当前目标可能太小、被遮挡或只占画面很小区域。",
-                "低分框只适合作为诊断线索，不能直接当作训练标签。",
-                "请确认英文提示词是否准确描述目标外观，例如 wheel chock、wedge block behind wheel。",
+                "零样本开放词模型（如 YOLO-World）对通用大类（车辆/人员）效果好，但对工业专有小部件（三角木/加油枪/特定轮胎）容易漏检。",
+                "建议在「检测配置」切到 Grounding DINO 复测，或直接走「手标 10~20 张种子图 → 种子训练滚雪球」路线训出专用高召回模型。",
             ]
         else:
-            message = "YOLO-World 在低阈值下也没有找到候选框"
+            message = f"{engine_used} 在置信度 ≥ {accepted_conf_threshold:.2f} 下未检出有效目标"
             suggestions = [
-                "请把检测对象改成图片里清晰可见的英文物体短词。",
-                "如果目标很小，建议上传更近距离或目标更大的样图。",
-                "也可以先人工标 5-10 张作为种子数据，再训练专用模型。",
+                "可适当调低置信度阈值（如 0.12~0.18）或切换为 Grounding DINO 重试。",
+                "对于工业专有部件（如三角木/仓口/特定工具），最稳妥高效的做法是直接走「手标 10~20 张种子图滚雪球」路线。",
             ]
+        if engine_fallback_note:
+            suggestions.insert(0, engine_fallback_note)
+
         return {
             "total_images": len(image_paths),
-            "raw_box_count": accepted_box_count,
-            "accepted_box_count": accepted_box_count,
-            "candidate_box_count": candidate_box_count,
+            "raw_box_count": total_accepted,
+            "accepted_box_count": total_accepted,
+            "candidate_box_count": total_candidates,
             "diagnostic_conf_threshold": diagnostic_conf_threshold,
             "accepted_conf_threshold": accepted_conf_threshold,
+            "engine_used": engine_used,
+            "per_class_counts": per_class_counts,
+            "missing_classes": missing_classes,
             "imgsz": imgsz,
             "prompts_used": prompts_used,
             "results": results,

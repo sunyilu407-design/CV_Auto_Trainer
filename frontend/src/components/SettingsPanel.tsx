@@ -1,19 +1,23 @@
-import { useState } from 'react'
-import { useSettingsStore, VlmProvider, VlmApiFormat, ReasoningProvider } from '../store/settingsStore'
+import { useState, useEffect } from 'react'
+import { useSettingsStore, VlmProvider, VlmApiFormat, ReasoningProvider, type SettingsTab } from '../store/settingsStore'
 import { vlmApi, reasoningApi } from '../api/backend'
 import ModelCacheTab from './ModelCacheTab'
 
 interface Props {
   onClose: () => void
+  initialTab?: SettingsTab
 }
 
 const PROVIDER_DEFAULTS: Record<VlmProvider, { baseUrl: string; apiFormat: VlmApiFormat; model: string }> = {
+  qwen: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiFormat: 'openai', model: 'qwen2.5-vl-72b-instruct' },
   openai: { baseUrl: 'https://api.openai.com/v1', apiFormat: 'openai', model: 'gpt-4.1' },
   kimi: { baseUrl: 'https://api.moonshot.cn/v1', apiFormat: 'openai', model: 'kimi-k2.5' },
   minimax: { baseUrl: 'https://api.minimax.chat/v1', apiFormat: 'openai', model: 'MiniMax-M2.7' },
   zhipu: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', apiFormat: 'openai', model: 'glm-4v-plus' },
   gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiFormat: 'gemini', model: 'gemini-2.5-flash' },
   claude: { baseUrl: 'https://api.anthropic.com/v1', apiFormat: 'anthropic', model: 'claude-sonnet-4-6' },
+  local_vllm: { baseUrl: 'http://127.0.0.1:8001/v1', apiFormat: 'openai', model: 'Qwen/Qwen2.5-VL-7B-Instruct' },
+  local_ollama: { baseUrl: 'http://127.0.0.1:11434/v1', apiFormat: 'openai', model: 'qwen2.5vl:7b' },
   custom: { baseUrl: '', apiFormat: 'openai', model: '' },
 }
 
@@ -26,9 +30,12 @@ const REASONING_PROVIDER_DEFAULTS: Record<ReasoningProvider, { baseUrl: string; 
   custom: { baseUrl: '', model: '', label: '自定义 / 中转代理' },
 }
 
-export default function SettingsPanel({ onClose }: Props) {
+export default function SettingsPanel({ onClose, initialTab = 'vlm' }: Props) {
   const { settings, setSettings, saveSettings } = useSettingsStore()
-  const [activeTab, setActiveTab] = useState<'vlm' | 'reasoning' | 'cloud' | 'general' | 'cache'>('vlm')
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+  useEffect(() => {
+    setActiveTab(initialTab)
+  }, [initialTab])
   const [saving, setSaving] = useState(false)
   const [saveSuccessOpen, setSaveSuccessOpen] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -280,24 +287,47 @@ export default function SettingsPanel({ onClose }: Props) {
           {/* ── VLM Tab ── */}
           {activeTab === 'vlm' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(55, 99, 192, 0.07)',
+                  border: '1px solid rgba(55, 99, 192, 0.2)',
+                  fontSize: 12,
+                  lineHeight: 1.65,
+                  color: 'var(--gray-700)',
+                }}
+              >
+                <strong style={{ color: 'var(--cobalt)' }}>统一视觉底座（云端 / 本地二合一）：</strong>
+                此处配置的同一套 VLM 将同时驱动 <strong>① 需求理解与方案预演、② 统一 VLM 中文自动打标、③ 统一 VLM 五维度智能质检</strong>。
+                服务器未定型时先配云端 API（推荐通义千问 Qwen2.5-VL / Gemini）；定好 GPU 服务器后只需切到「本地 vLLM / Ollama」即可无缝转内网免费跑。
+              </div>
+
               <div className="form-group">
-                <label className="form-label">VLM Provider</label>
+                <label className="form-label">VLM Provider（支持云端 API 与本地自托管）</label>
                 <select
                   className="input"
                   value={settings.vlmProvider}
                   onChange={(e) => handleProviderChange(e.target.value as VlmProvider)}
                 >
-                  <option value="openai">OpenAI (GPT-4o)</option>
-                  <option value="kimi">Kimi (moonshot-v1-32k)</option>
-                  <option value="minimax">MiniMax (minimax-v-01)</option>
-                  <option value="zhipu">智谱 GLM-4V</option>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="claude">Anthropic Claude</option>
-                  <option value="custom">自定义 / 中转代理</option>
+                  <optgroup label="云端多模态 API">
+                    <option value="qwen">通义千问视觉 Qwen2.5-VL（推荐：中文定位与质检强）</option>
+                    <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
+                    <option value="openai">OpenAI (gpt-4.1 / gpt-4o)</option>
+                    <option value="kimi">Kimi (kimi-k2.5)</option>
+                    <option value="zhipu">智谱 GLM-4V</option>
+                    <option value="minimax">MiniMax</option>
+                    <option value="claude">Anthropic Claude</option>
+                    <option value="custom">自定义 / 中转代理</option>
+                  </optgroup>
+                  <optgroup label="本地 / 内网 GPU 自托管（免 Key，零改动无缝切换）">
+                    <option value="local_vllm">本地 / 内网 vLLM（Qwen2.5-VL / Qwen3-VL）</option>
+                    <option value="local_ollama">本地 / 内网 Ollama（qwen2.5vl:7b）</option>
+                  </optgroup>
                 </select>
               </div>
 
-              {(settings.vlmProvider === 'custom' || settings.vlmProvider === 'claude' || settings.vlmProvider === 'openai' || settings.vlmProvider === 'kimi' || settings.vlmProvider === 'minimax' || settings.vlmProvider === 'zhipu' || settings.vlmProvider === 'gemini') && (
+              {(settings.vlmProvider === 'custom' || settings.vlmProvider === 'local_vllm' || settings.vlmProvider === 'local_ollama' || settings.vlmProvider === 'qwen' || settings.vlmProvider === 'claude' || settings.vlmProvider === 'openai' || settings.vlmProvider === 'kimi' || settings.vlmProvider === 'minimax' || settings.vlmProvider === 'zhipu' || settings.vlmProvider === 'gemini') && (
                 <>
                   <div className="form-group">
                     <label className="form-label">API 格式</label>
@@ -334,13 +364,15 @@ export default function SettingsPanel({ onClose }: Props) {
               </div>
 
               <div className="form-group">
-                <label className="form-label">API Key</label>
+                <label className="form-label">
+                  API Key{(settings.vlmProvider === 'local_vllm' || settings.vlmProvider === 'local_ollama') ? '（本地服务可留空）' : ''}
+                </label>
                 <input
                   type="password"
                   className="input"
                   value={settings.vlmApiKey}
                   onChange={(e) => setSettings({ vlmApiKey: e.target.value })}
-                  placeholder="sk-..."
+                  placeholder={(settings.vlmProvider === 'local_vllm' || settings.vlmProvider === 'local_ollama') ? '本地 Ollama / vLLM 可留空或填 EMPTY' : 'sk-...'}
                 />
               </div>
 
@@ -359,7 +391,13 @@ export default function SettingsPanel({ onClose }: Props) {
                 <button
                   className="btn btn-secondary btn-sm"
                   onClick={handleTest}
-                  disabled={testing || !settings.vlmApiKey}
+                  disabled={
+                    testing ||
+                    (!settings.vlmApiKey &&
+                      settings.vlmProvider !== 'local_vllm' &&
+                      settings.vlmProvider !== 'local_ollama' &&
+                      !/localhost|127\.0\.0\.1|host\.docker\.internal|:11434/i.test(settings.vlmBaseUrl || ''))
+                  }
                   style={{ flexShrink: 0 }}
                 >
                   {testing ? (
@@ -407,7 +445,7 @@ export default function SettingsPanel({ onClose }: Props) {
                   color: 'var(--gray-600)',
                 }}
               >
-                <strong style={{ color: 'var(--develop-blue)' }}>推理模型用途：</strong>在「需求确认 → 算法方案」之间，对 VLM 给出的类别词做二次归一化，把抽象/状态词替换成 CLIP/YOLO-World 友好的英文物体词，显著提升首轮自动打标召回。未配置时主流程不受影响（会跳过这一步）。
+                <strong style={{ color: 'var(--develop-blue)' }}>推理模型用途：</strong>在「需求确认 → 算法方案」之间，对 VLM 给出的类别词做二次归一化，把抽象/状态词替换成开放词检测模型（YOLOE-26 / Grounding DINO）友好的英文物体词，显著提升首轮自动打标召回。未配置时主流程不受影响（会跳过这一步）。
               </div>
 
               <div
@@ -626,25 +664,27 @@ export default function SettingsPanel({ onClose }: Props) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               {[
                 { key: 'defaultTrainMode', label: '默认训练模式', options: [{ value: 'local', label: '本地训练' }, { value: 'cloud', label: '云端训练' }] },
-                { key: 'defaultModel', label: '默认模型', options: [{ value: 'yolo11n.pt', label: 'YOLO11n' }, { value: 'yolo11s.pt', label: 'YOLO11s（默认）' }, { value: 'yolo11m.pt', label: 'YOLO11m' }, { value: 'yolo11l.pt', label: 'YOLO11l' }, { value: 'rtdetr-l.pt', label: 'RT-DETR-L' }] },
+                { key: 'defaultModel', label: '默认训练底座', options: [{ value: 'yolo26s.pt', label: 'YOLO26s（2026 推荐 · 无 NMS 最优性价比）' }, { value: 'yolo11n.pt', label: 'YOLO11n' }, { value: 'yolo11s.pt', label: 'YOLO11s（稳健通用）' }, { value: 'yolo11m.pt', label: 'YOLO11m' }, { value: 'yolo26s-seg.pt', label: 'YOLO26s-Seg（实例分割）' }, { value: 'rfdetr-small', label: 'RF-DETR Small（Transformer · 复杂工业场景）' }, { value: 'rtdetr-l.pt', label: 'RT-DETR-L' }] },
                 { key: 'defaultAugmentStrength', label: '默认增强强度', options: [{ value: 'light', label: '轻度' }, { value: 'medium', label: '中度（默认）' }, { value: 'heavy', label: '重度' }] },
                 {
                   key: 'detectionEngine',
-                  label: '自动打标引擎（基础 / 高精度）',
+                  label: '打标与定位引擎（主力 YOLOE-26 / 24G 高级 LocateAnything-3B）',
                   options: [
-                    { value: 'auto', label: '自动路由（按显存与类别自动选择，默认）' },
-                    { value: 'yolo_world', label: '基础快速：YOLO-World + CLIP（4GB 显存 / CPU 可用）' },
-                    { value: 'grounding_dino', label: '高精度：Grounding DINO-tiny（擅长复杂描述与细粒度目标）' },
-                    { value: 'locate_anything', label: '高精度：LocateAnything-3B（需 8GB+ 显存，强语义/OCR定位）' },
+                    { value: 'auto', label: '自动路由（默认主力 YOLOE-26，支持文本 + 视觉参考框）' },
+                    { value: 'yoloe', label: 'YOLOE-26（主力推荐 · 文本 + 画框视觉提示，自带分割，CPU/GPU 通用）' },
+                    { value: 'locate_anything', label: 'LocateAnything-3B（高级 24G GPU 备选 · 工业难例语义/OCR 定位，需 ≥6GB 显存）' },
+                    { value: 'grounding_dino', label: 'Grounding DINO（本地高精度英文开放词，适合复杂描述/小目标）' },
+                    { value: 'vlm_api', label: '统一 VLM 中文定位（复用「VLM」设置，支持云端或本地 vLLM/Ollama）' },
                   ],
                 },
                 {
                   key: 'vqaEngine',
-                  label: 'VQA 质检引擎',
+                  label: 'VQA 质检引擎（主力统一 VLM / 24G 高级 Eagle2.5-8B）',
                   options: [
-                    { value: 'auto', label: '自动选择（按显存自动匹配，默认）' },
-                    { value: 'moondream', label: 'Moondream2 五维度质检（轻量快速，6GB+ 显存）' },
-                    { value: 'eagle_vqa', label: 'Eagle2.5-8B VQA 质检（高精度强理解，24GB+ 显存）' },
+                    { value: 'auto', label: '自动选择（优先统一 VLM，未配置 VLM 时使用本地 Moondream2）' },
+                    { value: 'vlm_api', label: '统一 VLM 五维度中文质检（推荐 · 云端 API 或本地 Qwen2.5-VL-7B，免额外显存）' },
+                    { value: 'eagle_vqa', label: 'Eagle2.5-8B VQA 质检（高级 24G GPU 备选 · 高分辨率工业质检，需 ≥16GB 显存）' },
+                    { value: 'moondream', label: 'Moondream2 五维度质检（离线轻量本地兜底，4~6GB 显存）' },
                   ],
                 },
               ].map(({ key, label, options }) => (

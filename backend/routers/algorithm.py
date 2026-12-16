@@ -175,6 +175,19 @@ def generate_algorithm_plan(
     task = get_task_for_user(db, payload.task_id, current_user)
     settings = get_settings(db, current_user["user_id"])
 
+    # 若请求未显式传入 algorithm_hints，自动从该任务最新的协商记录中读取，确保阶段 2 → 阶段 3 严格一致
+    effective_hints = payload.algorithm_hints
+    if not effective_hints:
+        from models.db import NegotiationConversation
+        conv = (
+            db.query(NegotiationConversation)
+            .filter(NegotiationConversation.task_id == payload.task_id)
+            .order_by(NegotiationConversation.updated_at.desc())
+            .first()
+        )
+        if conv and isinstance(conv.current_config, dict):
+            effective_hints = conv.current_config.get("algorithm_hints")
+
     plan: dict
     if payload.use_vlm_planner:
         try:
@@ -201,18 +214,20 @@ def generate_algorithm_plan(
                 device_description=payload.device_description or "",
                 image_count=payload.image_count,
                 reasoning_settings=_build_reasoning_settings_ns(settings),
-                algorithm_hints=payload.algorithm_hints,
+                algorithm_hints=effective_hints,
             )
         except Exception as e:
             logger.warning("VLM planner failed, falling back to rule-based: %s", e)
             plan = build_algorithm_plan(
                 user_description=payload.user_description,
                 vlm_result=payload.vlm_result,
+                algorithm_hints=effective_hints,
             )
     else:
         plan = build_algorithm_plan(
             user_description=payload.user_description,
             vlm_result=payload.vlm_result,
+            algorithm_hints=effective_hints,
         )
 
     preview_pipeline = _recommended_pipeline_config(

@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useTaskStore, DEVICE_PROFILES, type DeviceProfileId } from '../store/taskStore'
+import { useSettingsStore, isVlmConfigured } from '../store/settingsStore'
 import { filesApi, taskApi, vlmApi, trainingApi, CHUNKED_UPLOAD_THRESHOLD } from '../api/backend'
 import AnnotationCanvas from '../components/AnnotationCanvas'
 import SmartPresetCard from '../components/SmartPresetCard'
@@ -28,8 +29,11 @@ export default function Upload() {
     setTrainConfig,
     algorithmPlan,
   } = useTaskStore()
+  const { settings, loadedFromServer, openSettingsModal } = useSettingsStore()
+  const hasVlmConfigured = isVlmConfigured(settings)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorType, setErrorType] = useState<'upload' | 'vlm' | null>(null)
   const [activeImageIndex, setActiveImageIndex] = useState(0)
   const [videoFile, setVideoFile] = useState<File | null>(null)
   const [videoInfo, setVideoInfo] = useState<{ fps: number; duration_seconds: number; width: number; height: number; frame_count?: number } | null>(null)
@@ -214,17 +218,32 @@ export default function Upload() {
   }
 
   const createTaskAndUploadDataset = async () => {
+    setUploadStatus('正在创建任务...')
     const taskName = `dataset-${new Date().toISOString()}`
-    const task = await taskApi.create(taskName)
+    let task
+    try {
+      task = await taskApi.create(taskName, undefined, userDescription)
+    } catch (e) {
+      setUploadStatus(null)
+      const msg = e instanceof Error ? e.message : String(e)
+      throw new Error(`创建任务失败（POST /api/tasks）：${msg}`)
+    }
     const currentTaskId = task.id
     setTaskMeta(currentTaskId, task.name || taskName)
 
     const total = datasetImages.length + annotationFiles.length
     let done = 0
     const uploadOne = async (file: File) => {
-      await filesApi.uploadAuto(currentTaskId, file, 'images', (pct) =>
-        setUploadStatus(`正在上传 ${done + 1}/${total}：${file.name}${file.size > CHUNKED_UPLOAD_THRESHOLD ? ` ${pct}%` : ''}`),
-      )
+      const sizeMb = (file.size / 1024 / 1024).toFixed(2)
+      setUploadStatus(`正在上传 ${done + 1}/${total}：${file.name} (${sizeMb} MB)...`)
+      try {
+        await filesApi.uploadAuto(currentTaskId, file, 'images', (pct) =>
+          setUploadStatus(`正在上传 ${done + 1}/${total}：${file.name} (${sizeMb} MB)${file.size > CHUNKED_UPLOAD_THRESHOLD ? ` ${pct}%` : ''}`),
+        )
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        throw new Error(`上传第 ${done + 1}/${total} 个文件「${file.name}」(${sizeMb} MB) 失败：${msg}`)
+      }
       done += 1
     }
 
@@ -258,12 +277,14 @@ export default function Upload() {
 
   const handleParse = async () => {
     if ((datasetImages.length === 0 && !videoFile) || !userDescription.trim()) {
-      setError('请上传待处理图片并输入业务需求')
+      setErrorType('upload')
+      setError('请上传待处理图片或视频，并输入业务需求')
       return
     }
 
     setLoading(true)
     setError(null)
+    setErrorType(null)
     let taskReadyForTextFallback = false
 
     try {
@@ -273,6 +294,15 @@ export default function Upload() {
         await uploadVideoAndExtractFrames(currentTaskId)
       }
       taskReadyForTextFallback = true
+
+      // 未配置 VLM API Key：直接跳过云端视觉解析，平滑进入下一步的离线手动/规则模式
+      if (loadedFromServer && !hasVlmConfigured) {
+        setVLMResult(null)
+        setVLMStatus('failed', '未配置 VLM 视觉大模型 API Key，已跳过云端视觉解析（可在设置中随时补充）')
+        resetNegotiation()
+        setStage('intent_confirm')
+        return
+      }
 
       // 若用户未单独上传样板图，自动从待打标数据中抽取前 2 张作为视觉理解参考，降低小白操作门槛
       const effectiveSamples = sampleImages.length > 0 ? sampleImages : datasetImages.slice(0, 2)
@@ -318,6 +348,7 @@ export default function Upload() {
       } else {
         setVLMResult(null)
         setVLMStatus('failed', result.message)
+        setErrorType('vlm')
         setError(result.message)
       }
 
@@ -325,14 +356,20 @@ export default function Upload() {
       resetNegotiation()
       setStage('intent_confirm')
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : '视觉解析失败'
+      const rawMessage = e instanceof Error ? e.message : '请求失败'
+      const isNetworkErr = /Failed to fetch|NetworkError|Load failed/i.test(rawMessage)
       setVLMResult(null)
-      setVLMStatus('failed', message)
+      setVLMStatus('failed', rawMessage)
       if (taskReadyForTextFallback) {
         resetNegotiation()
         setStage('intent_confirm')
       } else {
-        setError(message)
+        setErrorType('upload')
+        setError(
+          isNetworkErr
+            ? '无法连接后端服务或上传超时（Failed to fetch）。请检查后端 8000 端口是否正常运行、网络代理/防火墙是否拦截，或减少单次上传图片体积后重试。'
+            : rawMessage,
+        )
       }
     } finally {
       setLoading(false)
@@ -514,9 +551,9 @@ export default function Upload() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
-        {/* Left: Image Upload */}
-        <div>
+      <div className="fn-upload-grid">
+        {/* Left: Sample Images + Smart Preset Recommendation + Hint */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="card-section" style={{ padding: 0, overflow: 'hidden' }}>
             {sampleImages.length === 0 ? (
               <div
@@ -606,6 +643,24 @@ export default function Upload() {
               </div>
             )}
           </div>
+
+          {/* 小白一键最佳配置推荐（放到左栏与右侧表单平衡高度，首屏直接可见） */}
+          <SmartPresetCard
+            imageCount={datasetImages.length}
+            hasPreAnnotations={annotationFiles.length > 0}
+            compact={false}
+          />
+
+          {/* Hint */}
+          <div className="card-section" style={{ background: 'rgba(255,255,255,0.68)', boxShadow: 'var(--shadow-subtle)', border: '1px solid rgba(255,255,255,0.82)' }}>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--gray-400)" strokeWidth="2" style={{ flexShrink: 0, marginTop: 2 }}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              <div>
+                <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-600)', marginBottom: 2 }}>提示</p>
+                <p style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.5 }}>样板图是可选视觉参考。即使视觉解析失败，系统也会先基于你的文字需求生成策略草案；如果补充 2~3 个不同角度/大小的示例框，通常能让监测对象描述更完整。</p>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Right: Description */}
@@ -625,7 +680,7 @@ export default function Upload() {
                 <h3 style={{ fontSize: 14, fontWeight: 600, color: 'var(--gray-900)', margin: 0 }}>部署设备</h3>
                 <span style={{ fontSize: 11, color: 'var(--gray-400)' }}>用于自动选择合适模型</span>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 10 }}>
                 {(Object.keys(DEVICE_PROFILES) as DeviceProfileId[]).map((id) => {
                   const profile = DEVICE_PROFILES[id]
                   const active = deviceProfileId === id
@@ -740,12 +795,23 @@ export default function Upload() {
             </div>
 
             {error && (
-              <div style={{ marginTop: 12, padding: '10px 12px', background: '#fff5f5', border: '1px solid #fed7d7', borderRadius: 6, fontSize: 13, color: 'var(--ship-red)' }}>
-                <strong>视觉解析未完成</strong>
-                <div style={{ marginTop: 4 }}>{error}</div>
-                <div style={{ marginTop: 6, color: 'var(--gray-600)' }}>
-                  系统将先根据你的文字需求生成初步策略草案，你仍可在下一步继续确认。
-                </div>
+              <div style={{ marginTop: 12, padding: '12px 14px', background: 'rgba(229, 83, 61, 0.08)', border: '1px solid rgba(229, 83, 61, 0.25)', borderRadius: 12, fontSize: 13, color: '#c23925' }}>
+                <strong>{errorType === 'upload' ? '任务创建或素材上传失败' : '视觉解析未完成'}</strong>
+                <div style={{ marginTop: 4, lineHeight: 1.55 }}>{error}</div>
+                {errorType !== 'upload' && (
+                  <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ color: 'var(--gray-600)', fontSize: 12 }}>
+                      系统将先根据你的文字需求生成初步策略草案，也可先配置 VLM 模型以启用完整视觉理解。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openSettingsModal('vlm')}
+                    >
+                      去配置 VLM
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -753,17 +819,17 @@ export default function Upload() {
               className="btn btn-primary w-full"
               onClick={handleParse}
               disabled={loading || videoUploading || (datasetImages.length === 0 && !videoFile) || !userDescription.trim()}
-              style={{ marginTop: 16, justifyContent: 'center', height: 40, fontSize: 14, fontWeight: 600 }}
+              style={{ marginTop: 16, justifyContent: 'center', height: 42, fontSize: 14, fontWeight: 600 }}
             >
               {loading ? (
                 <>
                   <div className="spinner" />
-                  理解中...
+                  {loadedFromServer && !hasVlmConfigured ? '上传素材中...' : '理解中...'}
                 </>
               ) : (
                 <>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                  生成需求理解
+                  {loadedFromServer && !hasVlmConfigured ? '上传素材并离线进入下一步（跳过 VLM）' : '生成需求理解'}
                 </>
               )}
             </button>
@@ -794,24 +860,6 @@ export default function Upload() {
                 </div>
               </div>
             )}
-          </div>
-
-          {/* 小白一键最佳配置推荐（随部署设备 + 业务描述 + 数据规模自动联动） */}
-          <SmartPresetCard
-            imageCount={datasetImages.length}
-            hasPreAnnotations={annotationFiles.length > 0}
-            compact
-          />
-
-          {/* Hint */}
-          <div className="card-section" style={{ background: 'var(--gray-50)', boxShadow: 'none', border: '1px solid var(--gray-100)' }}>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--gray-400)" strokeWidth="2" style={{ flexShrink: 0, marginTop: 2 }}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-              <div>
-                <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--gray-600)', marginBottom: 2 }}>提示</p>
-                <p style={{ fontSize: 12, color: 'var(--gray-500)', lineHeight: 1.5 }}>样板图是可选视觉参考。即使视觉解析失败，系统也会先基于你的文字需求生成策略草案；如果补充 2~3 个不同角度/大小的示例框，通常能让监测对象描述更完整。</p>
-              </div>
-            </div>
           </div>
         </div>
       </div>

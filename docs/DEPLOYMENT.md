@@ -64,18 +64,23 @@ cp .env.example .env
 # 编辑 .env 修改管理员密码、SECRET_KEY 与 PostgreSQL 密码
 ```
 
-### 模式 A：PostgreSQL + 后端 + 前端走容器，Worker 跑宿主机（通用，支持 Mac/Win/Linux）
+### 模式 A：默认一键全容器部署（PostgreSQL + 后端 + 前端 + CPU Worker）
 ```bash
 docker compose up -d --build
-# 宿主机启动 Worker（用于本机 GPU/MPS/CPU 推理训练）：
-python cli.py start --worker
-# 浏览器打开 http://localhost:8000
+# 浏览器直接打开 http://localhost:8000（Backend 自动连接容器内 http://worker:7860，开箱即用）
 ```
+> 国内网络加速：可在 `.env` 中加入 `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple` 与 `HF_ENDPOINT=https://hf-mirror.com`。
 
-### 模式 B：全容器 NVIDIA GPU 部署（Linux + NVIDIA Container Toolkit）
+### 模式 B：全容器 NVIDIA GPU 部署（Linux / WSL2 + NVIDIA Container Toolkit）
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
-# 浏览器直接打开 http://localhost:8000（无需宿主机装任何 Python 依赖）
+# 自动把 Worker 切换为 CUDA 12.4 镜像并挂载全部 GPU（8GB shm 避免 PyTorch DataLoader 报错）
+```
+
+### 模式 C（可选）：仅容器跑库与后端，宿主机跑 Worker（如 Mac Apple Silicon MPS）
+```bash
+CV_AUTO_TRAINER_WORKER_URL=http://host.docker.internal:7860 docker compose up -d --build db backend
+python cli.py start --worker
 ```
 
 > 数据持久化：PostgreSQL 数据在 `pgdata` 卷中；上传图片与训练结果挂载在宿主机 `./backend/uploads`；预下载模型挂载在 `./models`。

@@ -237,8 +237,26 @@ export interface AlgorithmHints {
   scenario_type?: string
   needs_tracking?: boolean
   needs_ocr?: boolean
-  events?: Array<{ name_zh: string; trigger: string }>
-  regions?: Array<{ label: string; purpose: string }>
+  events?: Array<{ name_zh?: string; name?: string; trigger?: string; trigger_description?: string }>
+  regions?: Array<{ label?: string; name?: string; purpose?: string }>
+  lines?: Array<{ name?: string; direction?: string }>
+  structured_rules?: Array<{
+    rule_type?: string
+    name?: string
+    target_class?: string
+    required_class?: string
+    spatial_relation?: string
+    trigger_when?: string
+    require_stationary?: boolean
+    stationary_seconds?: number
+    duration_seconds?: number
+    cooldown_seconds?: number
+    operator?: string
+    threshold?: number
+    pattern?: string
+  }>
+  constraints?: string[]
+  extra_capabilities?: string[]
   performance_hint?: string
   multi_model_needed?: boolean
   suggested_pipeline_roles?: string[]
@@ -271,6 +289,7 @@ export interface TaskState {
   datasetImages: File[]
   sampleImageBoxes: Array<{ imageIndex: number; boxes: Array<{ x: number; y: number; width: number; height: number }> }>
   algorithmRegionBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  visualPromptBoxes: Array<{ image_name: string; class_name: string; x: number; y: number; width: number; height: number }>
   userDescription: string
   deviceProfileId: DeviceProfileId
   vlmResult: VLMResult | null
@@ -346,6 +365,7 @@ export interface TaskState {
     boxes: Array<{ x: number; y: number; width: number; height: number }>
   ) => void
   setAlgorithmRegionBoxes: (boxes: Array<{ x: number; y: number; width: number; height: number }>) => void
+  setVisualPromptBoxes: (boxes: Array<{ image_name: string; class_name: string; x: number; y: number; width: number; height: number }>) => void
   setUserDescription: (desc: string) => void
   setDeviceProfileId: (id: DeviceProfileId) => void
   setVLMResult: (result: VLMResult | null) => void
@@ -446,6 +466,7 @@ export const useTaskStore = create<TaskState>()(
   datasetImages: [],
   sampleImageBoxes: [],
   algorithmRegionBoxes: [],
+  visualPromptBoxes: [],
   userDescription: '',
   deviceProfileId: 'auto',
   vlmResult: null,
@@ -528,6 +549,7 @@ export const useTaskStore = create<TaskState>()(
           deviceProfileId: s.deviceProfileId,
           sampleImageBoxes: s.sampleImageBoxes,
           algorithmRegionBoxes: s.algorithmRegionBoxes,
+          visualPromptBoxes: s.visualPromptBoxes,
           skipLabeling: s.skipLabeling,
           skipQualityCheck: s.skipQualityCheck,
           presetMode: s.presetMode,
@@ -668,6 +690,7 @@ export const useTaskStore = create<TaskState>()(
     }),
 
   setAlgorithmRegionBoxes: (boxes) => set({ algorithmRegionBoxes: boxes }),
+  setVisualPromptBoxes: (boxes) => set({ visualPromptBoxes: boxes }),
 
   setUserDescription: (desc) => set({ userDescription: desc }),
 

@@ -81,19 +81,19 @@ export default function ModelStatus() {
   return (
     <div style={{ padding: '6px 16px 4px', background: 'var(--gray-50)', borderRadius: 8, border: '1px solid var(--gray-100)' }}>
       <ModelRow
-        name="YOLO-World"
-        detail={status.yolo_world.selected_path}
-        size={formatSize(status.yolo_world.worker_path.size_bytes || status.yolo_world.cwd_path.size_bytes)}
-        installed={status.yolo_world.installed}
+        name={`YOLOE-26 (${status.yoloe?.model || 'yoloe-26s-seg.pt'})`}
+        detail={status.yoloe?.selected_path || status.yoloe?.target_path || 'models/ultralytics/yoloe-26s-seg.pt'}
+        size={formatSize(status.yoloe?.size_bytes || 0)}
+        installed={Boolean(status.yoloe?.installed)}
       />
       <ModelRow
-        name="CLIP ViT-B-32"
-        detail={status.clip.cache.path}
-        size={formatSize(status.clip.cache.size_bytes)}
-        installed={status.clip.installed}
+        name="Grounding DINO（可选本地高精度）"
+        detail={status.grounding_dino?.cache?.path || status.grounding_dino?.target_path || 'models/huggingface'}
+        size={formatSize(status.grounding_dino?.size_bytes || 0)}
+        installed={Boolean(status.grounding_dino?.installed)}
       />
       <ModelRow
-        name="Moondream2"
+        name="Moondream2（可选离线质检）"
         detail={moondreamDetail}
         size={formatSize(status.moondream.cache.size_bytes)}
         installed={status.moondream.installed}
